@@ -1,87 +1,41 @@
-from typing import List, Optional
-from fastapi import APIRouter, HTTPException, Query, status
+from datetime import date
+from typing import Annotated
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from backend.app.models.schemas import TransferRequest, TransferResponse
 from backend.app.services.ledger_service import ledger_service
-from backend.app.repositories.db import db_manager
+from backend.app.services import query_service as queries
+from backend.app.api.security import get_current_role
 
 router = APIRouter(prefix="/transactions", tags=["Transactions"])
 
-@router.get("", response_model=List[dict])
-def list_recent_transactions(limit: int = Query(default=20, ge=1, le=100)):
-    """Returns recent transactions for the live ticker and dashboard feed."""
-    with db_manager.get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT t.txn_id, t.txn_type, t.status, t.initiated_at,
-                       COALESCE(SUM(l.amount) FILTER (WHERE l.direction = 'DEBIT'), 0.0) as amount
-                FROM TRANSACTION t
-                LEFT JOIN LEDGER_ENTRY l ON t.txn_id = l.txn_id
-                GROUP BY t.txn_id, t.txn_type, t.status, t.initiated_at
-                ORDER BY t.txn_id DESC
-                LIMIT %s;
-            """, (limit,))
-            rows = cur.fetchall()
-            return [
-                {
-                    "txn_id": r["txn_id"],
-                    "txn_type": r["txn_type"],
-                    "status": r["status"],
-                    "initiated_at": str(r["initiated_at"]),
-                    "amount": float(r["amount"])
-                }
-                for r in rows
-            ]
+@router.post("", response_model=TransferResponse, status_code=201)
+def initiate_transfer(payload: TransferRequest,
+    idempotency_key: Annotated[str, Header(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")],
+    role: str = Depends(get_current_role)):
+    return ledger_service.execute_transfer(**payload.model_dump(), request_key=idempotency_key, actor=role)
 
-@router.post("", response_model=TransferResponse, status_code=status.HTTP_201_CREATED)
-def initiate_transfer(payload: TransferRequest):
-    res = ledger_service.execute_transfer(
-        source_account_id=payload.source_account_id,
-        destination_account_id=payload.destination_account_id,
-        amount=payload.amount,
-        device_id=payload.device_id,
-        merchant_id=payload.merchant_id,
-        isolation_level=payload.isolation_level or "READ COMMITTED"
-    )
-    return res
+@router.get("")
+def list_recent_transactions(account_id: int | None = Query(None,gt=0),
+    status: str | None = Query(None,pattern="^(PENDING|COMMITTED|ROLLED_BACK)$"),
+    decision: str | None = Query(None,pattern="^(APPROVE|REVIEW|ROLLBACK)$"),
+    date_from: date | None = None, date_to: date | None = None,
+    limit: int = Query(20,ge=1,le=100), offset: int = Query(0,ge=0)):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422,"Start date must precede end date.")
+    return queries.transactions(account_id,status,decision,date_from,date_to,limit,offset)
+
+@router.get("/account/{account_id}")
+def get_account_transaction_history(account_id: int, limit: int = Query(20,ge=1,le=100), offset: int = Query(0,ge=0)):
+    return queries.select("""SELECT l.*,t.status,f.decision FROM LEDGER_ENTRY l
+        JOIN "transaction" t ON l.txn_id=t.txn_id LEFT JOIN FRAUD_RESULT f ON f.txn_id=t.txn_id
+        WHERE l.account_id=%s ORDER BY l.entry_id DESC LIMIT %s OFFSET %s""", (account_id,limit,offset))
 
 @router.get("/{txn_id}")
 def get_transaction_detail(txn_id: int):
-    with db_manager.get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT txn_id, txn_type, status, merchant_id, device_id, initiated_at FROM TRANSACTION WHERE txn_id = %s;", (txn_id,))
-            txn = cur.fetchone()
-            if not txn:
-                raise HTTPException(status_code=404, detail="Transaction not found.")
-
-            cur.execute("SELECT entry_id, txn_id, account_id, direction, amount, created_at FROM LEDGER_ENTRY WHERE txn_id = %s ORDER BY entry_id ASC;", (txn_id,))
-            entries = cur.fetchall()
-
-            cur.execute("SELECT result_id, risk_score, model_version, decision, created_at FROM FRAUD_RESULT WHERE txn_id = %s;", (txn_id,))
-            fraud = cur.fetchone()
-
-            return {
-                "transaction": dict(txn),
-                "ledger_entries": [dict(e) for e in entries],
-                "fraud_result": dict(fraud) if fraud else None
-            }
-
-@router.get("/account/{account_id}")
-def get_account_transaction_history(
-    account_id: int,
-    limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0)
-):
-    with db_manager.get_connection() as conn:
-        with conn.cursor() as cur:
-            query = """
-                SELECT l.entry_id, l.txn_id, l.account_id, l.direction, l.amount, l.created_at, t.status, t.txn_type
-                FROM LEDGER_ENTRY l
-                JOIN TRANSACTION t ON l.txn_id = t.txn_id
-                WHERE l.account_id = %s
-                ORDER BY l.entry_id DESC
-                LIMIT %s OFFSET %s;
-            """
-            cur.execute(query, (account_id, limit, offset))
-            rows = cur.fetchall()
-            return [dict(r) for r in rows]
-
+    rows = queries.select('SELECT * FROM "transaction" WHERE txn_id=%s', (txn_id,))
+    if not rows:
+        raise HTTPException(404,"Transaction not found.")
+    fraud = queries.select("SELECT * FROM FRAUD_RESULT WHERE txn_id=%s", (txn_id,))
+    return dict(transaction=rows[0], ledger_entries=queries.select(
+        "SELECT * FROM LEDGER_ENTRY WHERE txn_id=%s ORDER BY entry_id", (txn_id,)),
+        fraud_result=fraud[0] if fraud else None)

@@ -1,441 +1,202 @@
-# Financial Transaction Ledger with Real-Time Fraud Triage
+# LedgerGuard
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg?logo=fastapi)](https://fastapi.tiangolo.com)
-[![PostgreSQL 15+](https://img.shields.io/badge/PostgreSQL-15+-336791.svg?logo=postgresql)](https://www.postgresql.org/)
-[![Redis 7+](https://img.shields.io/badge/Redis-7+-DC382D.svg?logo=redis)](https://redis.io/)
-[![MongoDB 6+](https://img.shields.io/badge/MongoDB-6+-47A248.svg?logo=mongodb)](https://www.mongodb.com/)
-[![Docker](https://img.shields.io/badge/docker-compose-2496ED.svg?logo=docker)](https://www.docker.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+An academic financial ledger with double-entry transfers, real-time fraud triage, analyst reviews, a PostgreSQL audit chain, and an asynchronous outbox.
 
-An enterprise-grade, academic DBMS implementation simulating an **ACID-compliant digital payment ledger** with **real-time ML fraud triage**, **append-only SHA-256 hash-chained audit trails**, and **eventual consistency via the transactional outbox pattern**.
+The repair release keeps FastAPI, Jinja2, PostgreSQL, Redis, MongoDB, and Isolation Forest. The frontend now reads the same API contracts used by API clients. A recorded transfer decline is distinct from a successful transfer, even when both return HTTP 201 for a newly recorded attempt.
 
-Repository: [Financial-Transaction-Ledger-with-Real-Time-Fraud-Triage-](https://github.com/praneel24eb-cyber/Financial-Transaction-Ledger-with-Real-Time-Fraud-Triage-)
+## Features and transaction behavior
 
----
+- Exact decimal money validation and arithmetic, balanced debit/credit entries, and persisted transaction outcomes.
+- Request-key replay protection for duplicate transfer submissions.
+- Ordered account locks, PostgreSQL isolation options, and bounded conflict retries.
+- Five-feature Isolation Forest scoring with rule overrides: APPROVE below 50, REVIEW from 50 through 80, ROLLBACK above 80.
+- Completed REVIEW transfers move funds and create an alert. ROLLBACK attempts move no funds and freeze the source account.
+- Missing or failed models produce REVIEW with score 65. This is an explicit fallback, not a trained prediction.
+- Analyst notes and decisions persist. Escalation keeps an alert open; false positives dismiss it; confirmed fraud closes it as reviewed.
+- Reconciliation compares opening balance plus posted movement with cached balance. Unknown legacy opening balances remain visibly unresolved.
+- Durable outbox delivery retries with backoff. Events become SENT only after the configured Redis and MongoDB writes succeed.
+- PostgreSQL audit verification checks stored row contents and predecessor links.
 
-## 📑 Table of Contents
+Demo roles are selected by the caller. They demonstrate role gating; they are **not authentication or proof of account ownership**. Review decisions do not reverse money or automatically unfreeze accounts.
 
-- [Architectural Overview](#-architectural-overview)
-- [System Architecture Diagram](#-system-architecture-diagram)
-- [Features in this Project](#-features-in-this-project)
-- [Key Engineering Pillars](#-key-engineering-pillars)
-  - [1. ACID Double-Entry Bookkeeping & Reconciliation](#1-acid-double-entry-bookkeeping--reconciliation)
-  - [2. Deadlock-Free Concurrency Control & Retry Logic](#2-deadlock-free-concurrency-control--retry-logic)
-  - [3. Real-Time ML Fraud Triage & Fail-Safe Fallback](#3-real-time-ml-fraud-triage--fail-safe-fallback)
-  - [4. Tamper-Evident SHA-256 Audit Log](#4-tamper-evident-sha-256-audit-log)
-  - [5. Transactional Outbox & NoSQL Synchronization](#5-transactional-outbox--nosql-synchronization)
-  - [6. Role-Based Access Control (RBAC)](#6-role-based-access-control-rbac)
-- [Repository Structure](#-repository-structure)
-- [Database Schema, Partitioning & Materialized Views](#-database-schema-partitioning--materialized-views)
-- [Interactive UI Dashboard](#-interactive-ui-dashboard)
-- [API Reference](#-api-reference)
-- [Quickstart & Execution Guide](#-quickstart--execution-guide)
-  - [Option A: Docker Compose (Recommended)](#option-a-docker-compose-recommended)
-  - [Option B: Local Environment Setup](#option-b-local-environment-setup)
-- [Verification & Benchmarks](#-verification--benchmarks)
-  - [1. Pytest Test Suite](#1-pytest-test-suite)
-  - [2. ML Fraud Model Evaluation (Precision, Recall, F1)](#2-ml-fraud-model-evaluation-precision-recall-f1)
-  - [3. Concurrency & Deadlock Prevention Demo](#3-concurrency--deadlock-prevention-demo)
-  - [4. Database Performance Reports](#4-database-performance-reports)
-- [License](#-license)
+## Architecture
 
----
+    Jinja2 pages + shared JavaScript
+                  |
+             FastAPI /api/v1
+                  |
+       Ledger, fraud, audit, review services
+                  |
+       PostgreSQL transaction + outbox
+                  |
+        Background worker -> Redis + MongoDB
 
-## 🏛 Architectural Overview
+SQL stores authoritative transfer context and risk results. Redis stores event-time velocity; SQL feature extraction avoids understating velocity when outbox delivery is delayed. MongoDB supplies asynchronously delivered evidence documents. The audit chain is serialized; application writes use a shared advisory lock before row locks to preserve ordering. This correctness choice limits concurrent write throughput.
 
-This system addresses core distributed transaction and data-integrity challenges faced by modern fintech platforms:
-
-1. **Relational Source of Truth (PostgreSQL 15+)**: All monetary movements obey fundamental double-entry principles (every debit has an equal credit). Zero negative balances, strict foreign keys, range partition pruning on ledger entries, and automated balance reconciliation.
-2. **In-Memory Speed Layer (Redis 7+)**: Low-latency rolling velocity tracking (e.g., transaction count per 10-minute / 1-hour window) to feed real-time feature extractors in sub-millisecond time.
-3. **NoSQL Document Store (MongoDB 6+)**: Semi-structured fraud evidence documents and historical risk analytics synchronized asynchronously via the Transactional Outbox.
-4. **Predictive Safety (Scikit-Learn Isolation Forest)**: Real-time unsupervised anomaly scoring that categorizes transfers into `APPROVE`, `REVIEW`, or `ROLLBACK` with deterministic fallback protection.
-
----
-
-## 📐 System Architecture Diagram
-
-```mermaid
-flowchart TD
-    subgraph Client["Client Tier"]
-        UI["Modern Glassmorphism UI<br/>(Dashboard, Transfer, Alerts, Audit, Benchmarks)"]
-        API["REST API Clients<br/>(FastAPI with RBAC Headers)"]
-    end
-
-    subgraph Service["Application Core (FastAPI)"]
-        AUTH["RBAC Gatekeeper<br/>(customer, analyst, admin)"]
-        LEDGER["Double-Entry Ledger Engine<br/>(Ascending Lock Ordering & Retry Loop)"]
-        FRAUD["ML Fraud Triage Engine<br/>(Isolation Forest v1.0 + Rule Fallback)"]
-        AUDIT["Tamper-Evident Audit Service<br/>(SHA-256 Hash Chain Verifier)"]
-    end
-
-    subgraph PostgreSQL["PostgreSQL 15+ (Source of Truth)"]
-        ACCOUNTS["ACCOUNT Table<br/>(SELECT ... FOR UPDATE)"]
-        TXNS["TRANSACTION Table"]
-        LEDGER_PART["LEDGER_ENTRY Table<br/>(Range-Partitioned by Month)"]
-        OUTBOX["OUTBOX Table<br/>(Transactional Outbox)"]
-        AUDIT_TBL["AUDIT_LOG Table<br/>(Append-Only, SHA-256 Chained)"]
-        TRIGGER["Deferred Constraint Trigger<br/>SUM(debits) = SUM(credits)"]
-        MVIEWS["Materialized Views<br/>mv_account_balances & mv_daily_summary"]
-    end
-
-    subgraph OutboxWorker["Outbox Dispatcher (Worker Daemon)"]
-        WORKER["Outbox Poller<br/>(Exponential Backoff & Retries)"]
-    end
-
-    subgraph NoSQL["NoSQL Auxiliary Stores"]
-        REDIS["Redis 7+<br/>(Rolling Velocity Counters)"]
-        MONGO["MongoDB 6+<br/>(Fraud Evidence Documents)"]
-    end
-
-    UI --> API
-    API --> AUTH
-    AUTH --> LEDGER
-    LEDGER --> FRAUD
-    FRAUD -.->|Velocity Check| REDIS
-    LEDGER -->|Atomic Transaction Block| ACCOUNTS
-    LEDGER -->|Balanced Entries| LEDGER_PART
-    LEDGER_PART --- TRIGGER
-    LEDGER -->|Record Outbox Event| OUTBOX
-    LEDGER -->|Cryptographic Hash| AUDIT_TBL
-    LEDGER --- MVIEWS
-
-    WORKER -->|Poll PENDING Events| OUTBOX
-    WORKER -->|INCR Velocity with TTL| REDIS
-    WORKER -->|Upsert Evidence Document| MONGO
-```
-
----
-
-## ✨ Features in this Project
-
-The system implements an end-to-end financial transaction ledger and automated fraud protection architecture:
-
-| Subsystem / Feature | Key Engineering Capabilities |
+| Directory | Responsibility |
 |---|---|
-| **Relational Schema & Integrity Design** | Normalized relational schema in 3NF/BCNF with strict domain `CHECK` constraints (non-negative balances, enumerated statuses) and cascading/restricting foreign keys across Customer, Account, Device, and Merchant entities. |
-| **Double-Entry Ledger Engine** | Absolute conservation of funds ($\sum \text{debits} = \sum \text{credits}$) enforced via PostgreSQL deferred constraint triggers, immutable ledger legs, cached account balances, and automated reconciliation routines. |
-| **Deadlock-Free Concurrency Control** | Deterministic ascending row-level locking (`account_id ASC`) with `SELECT ... FOR UPDATE` eliminating circular wait deadlocks, coupled with an automatic exponential backoff retry loop for serialization conflicts (`40001` / `40P01`). |
-| **Real-Time ML Fraud Triage** | 5-dimensional feature pipeline paired with an unsupervised Isolation Forest model (99.70% accuracy, 0.9690 F1-score) delivering 3-tier real-time triage (`APPROVE` < 50, `REVIEW` 50–80, `ROLLBACK` > 80 with automatic source account freeze). |
-| **Fail-Safe Fallback Protection** | Deterministic heuristic rule fallback ensuring transactions are never blindly approved if the ML service encounters latency or exceptions. |
-| **Transactional Outbox & NoSQL Synchronization** | Guaranteed eventual consistency between PostgreSQL, Redis (rolling velocity counters), and MongoDB (unstructured fraud evidence) via an asynchronous outbox worker with retry backoff and failure recovery. |
-| **Cryptographic Audit Trail** | Tamper-evident append-only `AUDIT_LOG` with SHA-256 hash chaining (`prev_hash` $\to$ `row_hash`) and database-level privilege revocation (`REVOKE UPDATE, DELETE`) to detect retroactive mutation. |
-| **Human-in-the-Loop Analyst Workflows** | Dedicated triage queues and review state transitions (`CONFIRM_FRAUD`, `FALSE_POSITIVE`, `ESCALATE`) linking analyst findings back to alert and account states. |
-| **Performance Optimizations & Partitioning** | Monthly range partitioning on ledger entries, composite B-Tree indexes, and PostgreSQL Materialized Views (`mv_account_balances`, `mv_daily_transaction_summary`) for instant aggregations. |
-| **Role-Based Access Control (RBAC)** | Multi-tier role gating (`customer`, `analyst`, `admin`) enforced via HTTP headers across all API endpoints and operations. |
-| **Interactive UI Dashboard** | Glassmorphism web UI with real-time transfer terminals, live transaction history, analyst triage desks, audit chain verifiers, and benchmark visualizers. |
-| **Automated Verification Harness** | Full automated test harness covering concurrency race conditions, ledger balancing, fault-injection outbox retries, and cryptographic tamper detection. |
+| backend/app/api | HTTP contracts and demo-role policy |
+| backend/app/services | Transfer execution, reconciliation, audit verification, read models |
+| backend/app/repositories | Explicit database, Redis, and MongoDB adapters |
+| backend/app/database | Schema, additive migration, permissions, safe seed and management CLI |
+| backend/app/fraud | Feature extraction, model training, scoring |
+| backend/app/workers | Durable outbox delivery |
+| frontend | Responsive Jinja2 screens, shared JavaScript, CSS |
+| tests | Isolated regression tests and optional browser/PostgreSQL checks |
+| benchmarking | Explicit demonstrations and synthetic evaluation |
+| documentation | PRD, implementation record, historical academic deliverables |
 
----
+## Choose a database mode
 
-## ⚡ Key Engineering Pillars
-
-### 1. ACID Double-Entry Bookkeeping & Reconciliation
-- Every transfer operation generates a balanced pair: exactly one `DEBIT` and one `CREDIT` entry in `LEDGER_ENTRY`.
-- Enforced at the database level via a PostgreSQL **deferred constraint trigger**:
-  $$\sum \text{debits} = \sum \text{credits}$$
-- Balance checks prevent overdrafts (`CHECK (balance >= 0)`).
-- **Automated Balance Reconciliation**: Cached `Account.balance` is verified against the historical sum of double-entry rows via `/api/v1/accounts/reconcile/all`, immediately flagging discrepancies.
-
-### 2. Deadlock-Free Concurrency Control & Retry Logic
-- High-frequency transfers between account pairs in reverse directions (e.g., Alice $\to$ Bob and Bob $\to$ Alice simultaneously) can trigger circular wait deadlocks.
-- The system enforces **deterministic ascending lock ordering** (`account_id ASC`) using `SELECT ... FOR UPDATE`:
-  ```sql
-  -- Always acquire lock on the lower account ID first
-  SELECT account_id, balance FROM ACCOUNT 
-  WHERE account_id IN (acc_min, acc_max) 
-  ORDER BY account_id ASC 
-  FOR UPDATE;
-  ```
-- **Serialization & Deadlock Retry Loop**: The Ledger Service wraps transaction execution in an exponential backoff loop with randomized jitter, catching transient `40001` (Serialization Failure) and `40P01` (Deadlock) errors and resolving them transparently.
-
-### 3. Real-Time ML Fraud Triage & Fail-Safe Fallback
-- **Feature Pipeline**:
-  - Transfer amount in INR.
-  - 1-hour rolling velocity counter (cached in Redis).
-  - 30-day historical mean deviation (calculated from PostgreSQL history).
-  - Temporal signals (hour of day, night-time transfer flags).
-  - New device / fingerprint mismatch indicator.
-- **Decision Engine**:
-  - `Risk Score < 50`: **`APPROVE`** $\to$ Transaction completed immediately.
-  - `50 <= Risk Score <= 80`: **`REVIEW`** $\to$ Transfer allowed; `FRAUD_ALERT` generated for analyst triage.
-  - `Risk Score > 80`: **`ROLLBACK`** $\to$ Transfer aborted, status `ROLLED_BACK`, source account marked `FROZEN`.
-- **Fail-Safe Fallback**: If the ML model artifact is missing or prediction encounters latency, the system safely defaults to a deterministic rule-based fallback (`amount > ₹50,000` or `velocity > 5` $\to$ REVIEW).
-- **Evaluation Performance**: 99.70% Accuracy, 93.98% Precision, 100.00% Recall, and 0.9690 F1-Score.
-
-### 4. Tamper-Evident SHA-256 Audit Log
-- All mutations to sensitive tables (`ACCOUNT`, `TRANSACTION`, `LEDGER_ENTRY`) emit append-only audit records via triggers.
-- Each audit record is cryptographically linked to its predecessor via SHA-256 hash chaining:
-  $$\text{row\_hash} = \text{SHA256}(\text{prev\_hash} \parallel \text{table} \parallel \text{operation} \parallel \text{old\_json} \parallel \text{new\_json})$$
-- The application database role possesses **`INSERT`-only permissions** on `AUDIT_LOG` (`REVOKE UPDATE, DELETE`).
-- An integrated verification algorithm scans the chain and pinpoints the exact row ID if historical data was mutated or deleted.
-
-### 5. Transactional Outbox & NoSQL Synchronization
-- Avoids fragile Two-Phase Commit (2PC) or distributed locking.
-- Ledger transactions insert an `OUTBOX` record inside the same PostgreSQL transaction block.
-- An asynchronous daemon worker polls `PENDING` outbox events and updates:
-  - **Redis 7**: Atomic increments of velocity counters (`INCR`, `EXPIRE`).
-  - **MongoDB 6**: Upserts immutable fraud evidence documents (`alert_id` unique key).
-- Implements exponential backoff with a 5-attempt retry limit and full fault tolerance against simulated NoSQL failures.
-
-### 6. Role-Based Access Control (RBAC)
-Endpoints enforce privilege tiers via the `X-User-Role` HTTP header:
-- **`customer`**: Transfer execution, account lookup, transaction history.
-- **`analyst`**: Access fraud review queues, investigate alert details, submit review determinations (`CONFIRM_FRAUD` / `FALSE_POSITIVE` / `ESCALATE`).
-- **`admin`**: Trigger cryptographic audit chain verification, balance reconciliation, inspect benchmark reports, seed synthetic data.
-
----
-
-## 📁 Repository Structure
-
-```
-Financial-Transaction-Ledger-with-Real-Time-Fraud-Triage-/
-├── backend/
-│   ├── app/
-│   │   ├── api/                 # FastAPI API route controllers
-│   │   │   ├── accounts.py      # Account balance, listing & reconciliation endpoints
-│   │   │   ├── admin.py         # Administrative & benchmark report endpoints
-│   │   │   ├── audit.py         # Audit log query and hash verification endpoints
-│   │   │   ├── customers.py    # Customer KYC management
-│   │   │   ├── fraud.py        # Fraud alerts and analyst review workflows
-│   │   │   ├── security.py     # Role-based access control (RBAC) dependencies
-│   │   │   └── transactions.py # Transfer execution and double-entry handlers
-│   │   ├── database/            # Database DDL, triggers & initial data
-│   │   │   ├── schema.sql       # PostgreSQL 15+ table schemas, partitions & materialized views
-│   │   │   ├── triggers.sql     # Deferred balance triggers & audit hooks
-│   │   │   └── seed.py          # Synthetic dataset seeder & model initiator
-│   │   ├── fraud/               # ML feature extraction & Isolation Forest model
-│   │   │   ├── features.py      # Real-time feature extraction pipeline
-│   │   │   ├── infer.py         # Risk scoring & 3-tier triage inference
-│   │   │   ├── train.py         # Isolation Forest model training script
-│   │   │   └── isolation_forest.joblib # Serialized model binary
-│   │   ├── models/              # Pydantic validation schemas
-│   │   ├── repositories/        # Database, Redis & MongoDB client wrappers
-│   │   │   ├── db.py            # PostgreSQL connection pool & transaction manager
-│   │   │   ├── mongo_repo.py    # MongoDB fraud evidence repository
-│   │   │   └── redis_repo.py    # Redis velocity counter repository
-│   │   ├── services/            # Core business & ledger logic
-│   │   │   ├── audit_service.py # SHA-256 hash chaining & verification
-│   │   │   └── ledger_service.py# Double-entry execution, ascending locks & retry loop
-│   │   ├── workers/             # Transactional outbox asynchronous processor
-│   │   │   └── outbox_worker.py # Background poller & retry dispatcher
-│   │   ├── config.py            # Application settings and environment variables
-│   │   └── main.py              # Application entrypoint & Jinja2 UI mount
-│   └── frontend/
-│       ├── static/              # Dark glassmorphism stylesheet & assets
-│       │   └── css/style.css    # Responsive theme styling
-│       └── templates/           # Jinja2 server-rendered views
-│           ├── alerts.html      # Analyst fraud review queue
-│           ├── audit.html       # Cryptographic audit log inspector
-│           ├── benchmarks.html  # Database benchmarks & EXPLAIN reports
-│           ├── history.html     # Double-entry ledger audit history
-│           ├── index.html       # System dashboard with live stats
-│           └── transfer.html    # Funds transfer terminal with real-time triage
-├── benchmarking/
-│   ├── demo_concurrency.py      # Multi-threaded deadlock-prevention script
-│   ├── evaluate_fraud_metrics.py# ML Precision, Recall, F1 evaluation script
-│   ├── explain_reports/         # Comprehensive database performance analyses
-│   │   ├── fraud_model_metrics.md # Isolation Forest validation metrics (Precision/Recall/F1)
-│   │   ├── index_benchmarks.md  # B-Tree index scan cost reductions
-│   │   ├── isolation_benchmarks.md # Read Committed vs Serializable concurrency
-│   │   ├── partition_benchmarks.md # Monthly partition pruning verification
-│   │   └── redis_vs_sql_latency.md # Redis cache vs SQL aggregate speedups
-│   └── pgbench_scripts/         # pgbench load-testing transactions
-│       ├── read_history.sql
-│       └── transfer.sql
-├── docker/
-│   ├── docker-compose.yml       # 4-container production topology
-│   └── Dockerfile               # Backend container build specification
-├── documentation/               # Course documentation & deliverables
-│   ├── dbmsfinal_synopsis.docx  # 2-page project synopsis
-│   ├── ER_Diagram_Fraud_Ledger_v2.png # Chen-style Entity-Relationship diagram
-│   ├── Financial_Ledger_ER_Diagram_and_Schema.modified.pdf # Relational mapping specification
-│   ├── Fraud Ledger — Project Checklist.html # Interactive verification checklist
-│   ├── Final_Project_Report.md  # Comprehensive project report
-│   ├── Demo_Script_and_Viva_QA.md # Step-by-step demo script & viva questions
-│   └── System_Requirements_Financial_Ledger_Fraud_Triage.docx # System requirements specification
-├── tests/                       # Pytest verification suite
-│   ├── conftest.py              # Test database fixtures & offline bypass
-│   ├── test_audit.py            # Cryptographic hash chain tamper tests
-│   ├── test_concurrency.py      # Concurrent row locking & race condition tests
-│   ├── test_fraud.py            # Fraud engine & fail-safe fallback tests
-│   ├── test_ledger.py           # Double-entry balancing & reconciliation tests
-│   ├── test_outbox.py           # Outbox retry & NoSQL failure simulation tests
-│   └── test_security.py         # RBAC role gating tests
-├── requirements.txt             # Python dependencies
-├── .gitignore                   # Ignored files (virtualenvs, databases, logs)
-└── README.md                    # Project documentation
-```
-
----
-
-## 🗄 Database Schema, Partitioning & Materialized Views
-
-The relational schema implements **12 normalized tables** and **2 materialized views** in PostgreSQL:
-
-| Relation / View | Purpose | Integrity Constraint |
+| Mode | Use | Limits |
 |---|---|---|
-| `CUSTOMER` | Customer identity & KYC status | `UNIQUE(email)`, `CHECK (kyc_status)` |
-| `DEVICE` | Fingerprint tracking for velocity & anomaly detection | FK to `CUSTOMER` |
-| `MERCHANT` | Merchant directory & categories | ISO 2-letter country code |
-| `ACCOUNT` | Monetary balances (cached) | `CHECK (balance >= 0)`, Row-lock target |
-| `TRANSACTION` | Transfer header & execution lifecycle | `CHECK (status IN ('PENDING', 'COMMITTED', 'ROLLED_BACK'))` |
-| `LEDGER_ENTRY` | **Range-partitioned** double-entry book | Partitioned by `created_at` (Monthly ranges) |
-| `FRAUD_RESULT` | ML score (0-100), model version, triage action | Unique FK to `TRANSACTION` |
-| `FRAUD_ALERT` | Actionable queue for high/medium severity alerts | Unique FK to `FRAUD_RESULT`, `CHECK (status)` |
-| `ANALYST` | Fraud analyst directory & credentials | Primary key `analyst_id` |
-| `ANALYST_REVIEW` | Audit trail of manual fraud reviews | `CHECK (decision IN ('CONFIRM_FRAUD', 'FALSE_POSITIVE', 'ESCALATE'))` |
-| `OUTBOX` | Transactional outbox records | Status: `PENDING`, `SENT`, `FAILED` (with `OUTBOX_EVENT` view) |
-| `AUDIT_LOG` | Tamper-evident cryptographic ledger | Append-only, SHA-256 hash-chained |
-| `mv_account_balances` | Materialized view: Cached vs calculated ledger balance | `UNIQUE INDEX` on `account_id` |
-| `mv_daily_transaction_summary` | Materialized view: Daily volume, avg amount & alert counts | B-Tree index on `summary_date` |
+| PostgreSQL + durable Redis/MongoDB | Full DBMS demonstration | Requires all three services and the schema migration |
+| SQLite + memory auxiliaries | Local UI/API demonstration | No PostgreSQL row locks, isolation levels, partitioning, materialized views, or trigger-based audit guarantees |
 
----
+There is no automatic switch to SQLite when PostgreSQL fails. Startup does not create schemas, seed data, reset databases, or retrain models. Readiness failures appear as errors rather than fabricated empty data.
 
-## 🖥 Interactive UI Dashboard
+## Local Windows setup
 
-The system includes a pre-built glassmorphism web interface accessible via browser:
+Use Python 3.11 or newer. From the repository root:
 
-- **Dashboard (`/`)**: Real-time overview of total active accounts, system balance, open fraud alerts, and pending outbox events.
-- **Transfer Terminal (`/ui/transfer`)**: Interactive funds transfer console with live feedback displaying transaction status, ML risk score, and triage decision.
-- **Ledger History (`/ui/history`)**: Filterable transaction book with balanced debit/credit pairs.
-- **Fraud Alert Desk (`/ui/alerts`)**: Fraud analyst console to inspect flagged transactions and resolve open alerts (`CONFIRM_FRAUD`, `FALSE_POSITIVE`, `ESCALATE`).
-- **Audit Log Inspector (`/ui/audit`)**: Real-time hash chain viewer featuring an interactive **Verify Hash Chain** button that highlights tamper events.
-- **Benchmark Reports (`/ui/benchmarks`)**: Database latency, indexing, and isolation reports rendered directly in the browser.
+    py -3.11 -m venv .venv
+    .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
----
+If an old virtual environment points to a missing Python installation, create a new environment in a different directory rather than deleting user files. The implementation session's private .runtime directory is machine-local and is not required by the project.
 
-## 🔌 API Reference
+For a new local demonstration, set these variables in the same PowerShell session:
 
-### Core Endpoints
+    $env:DATABASE_MODE = "sqlite"
+    $env:AUXILIARY_MODE = "memory"
+    $env:SQLITE_PATH = ".test-artifacts/demo.db"
+    $env:START_WORKER = "false"
+    .\.venv\Scripts\python.exe -m backend.app.database.manage init
+    .\.venv\Scripts\python.exe -m backend.app.database.manage seed
+    .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 
-| Method | Endpoint | Allowed Roles | Description |
-|---|---|---|---|
-| `POST` | `/api/v1/transactions` | `customer`, `admin` | Executes double-entry funds transfer with real-time fraud triage |
-| `GET` | `/api/v1/transactions/{txn_id}` | `customer`, `admin` | Returns details and ledger legs of a transaction |
-| `GET` | `/api/v1/transactions/account/{account_id}` | `customer`, `admin` | Returns all transaction entries for an account |
-| `GET` | `/api/v1/accounts/{account_id}` | `customer`, `admin` | Returns account balance, account type, and status |
-| `GET` | `/api/v1/accounts` | `customer`, `admin` | Lists all customer accounts |
-| `GET` | `/api/v1/accounts/reconcile/all` | `admin` | Reconciles cached balances against ledger entries across all accounts |
-| `GET` | `/api/v1/accounts/{account_id}/reconcile` | `admin` | Performs balance reconciliation query for a single account |
-| `GET` | `/api/v1/fraud/alerts` | `analyst`, `admin` | Lists open fraud triage alerts |
-| `GET` | `/api/v1/fraud/analysts` | `analyst`, `admin` | Lists all registered fraud analysts |
-| `POST` | `/api/v1/fraud/alerts/{alert_id}/review` | `analyst`, `admin` | Submits fraud analyst determination (`CONFIRM_FRAUD` / `FALSE_POSITIVE` / `ESCALATE`) |
-| `GET` | `/api/v1/audit/verify/chain` | `admin` | Validates SHA-256 chain continuity and detects tampering |
-| `GET` | `/api/v1/audit/{table_name}` | `admin` | Retrieves append-only audit trail records for a specific table |
-| `GET` | `/api/v1/admin/benchmarks` | `admin` | Returns database benchmark reports and metrics |
-| `GET` | `/api/v1/admin/outbox/status` | `admin` | Returns outbox worker queue metrics |
-| `POST` | `/api/v1/admin/outbox/process` | `admin` | Manually triggers outbox event draining |
-| `POST` | `/api/v1/admin/seed` | `admin` | Re-seeds synthetic transactions and accounts |
+Use a new database path for a fresh demo. The seed command refuses existing customer data. Initialization is additive and does not rewrite historical statuses, balances, or hashes.
 
-Interactive OpenAPI Swagger documentation is available at `http://localhost:8000/docs`.
+Open:
 
----
+- Application: http://127.0.0.1:8000
+- API reference: http://127.0.0.1:8000/docs
+- Readiness: http://127.0.0.1:8000/health/ready
+- Process liveness: http://127.0.0.1:8000/health/live
 
-## 🚀 Quickstart & Execution Guide
+In memory mode, outbox events remain pending; the application never presents in-memory writes as durable delivery. Alerts still show authoritative SQL context when MongoDB evidence is unavailable.
 
-### Option A: Docker Compose (Recommended)
+## Full Docker setup
 
-Spin up the entire stack (PostgreSQL 15, Redis 7, MongoDB 6, FastAPI backend) with one command:
+Docker Desktop with Linux containers and Docker Compose is required.
 
-```bash
-docker-compose -f docker/docker-compose.yml up --build
-```
+1. Create a root .env from .env.example if you do not already have one.
+2. Set POSTGRES_ADMIN_PASSWORD and LEDGER_APP_PASSWORD to separate local values.
+3. Run from the repository root:
 
-- Web UI: **`http://localhost:8000`**
-- Interactive Swagger API: **`http://localhost:8000/docs`**
-- PostgreSQL: Port `5432` (db: `ledger_db`, user: `ledger_user`, pass: `ledger_password`)
-- Redis: Port `6379`
-- MongoDB: Port `27017`
+       docker compose --env-file .env -f docker/docker-compose.yml up --build -d
+       docker compose --env-file .env -f docker/docker-compose.yml ps
 
-### Option B: Local Environment Setup
+4. For a newly initialized empty database only, create demo data:
 
-1. **Clone the repository**:
-   ```bash
-   git clone https://github.com/praneel24eb-cyber/Financial-Transaction-Ledger-with-Real-Time-Fraud-Triage-.git
-   cd Financial-Transaction-Ledger-with-Real-Time-Fraud-Triage-
-   ```
+       docker compose --env-file .env -f docker/docker-compose.yml exec backend python -m backend.app.database.manage seed
 
-2. **Create and activate a virtual environment**:
-   ```bash
-   python -m venv .venv
-   # Windows:
-   .venv\Scripts\activate
-   # Linux/macOS:
-   source .venv/bin/activate
-   ```
+The PostgreSQL owner is ledger_owner for new volumes. The application connects as ledger_app_role. Schema and trigger installation run under the owner; the application role cannot update or delete audit records or posted ledger entries. Materialized-view refresh requires owner privileges and reports an unavailable maintenance operation when the runtime role lacks them.
 
-3. **Install dependencies**:
-   ```bash
-   pip install -r requirements.txt
-   ```
+The Compose stack binds exposed ports to loopback. Database volumes persist across ordinary restarts. Redis AOF is enabled. Do not use volume removal as a repair or migration procedure.
 
-4. **Configure environment variables** (or create a `.env` file):
-   ```env
-   POSTGRES_HOST=localhost
-   POSTGRES_PORT=5432
-   POSTGRES_DB=ledger_db
-   POSTGRES_USER=ledger_user
-   POSTGRES_PASSWORD=ledger_password
-   REDIS_HOST=localhost
-   REDIS_PORT=6379
-   MONGO_URI=mongodb://localhost:27017
-   MONGO_DB_NAME=fraud_triage_db
-   ```
+### Existing PostgreSQL databases and volumes
 
-5. **Initialize PostgreSQL database & schema**:
-   ```bash
-   psql -U ledger_user -d ledger_db -f backend/app/database/schema.sql
-   psql -U ledger_user -d ledger_db -f backend/app/database/triggers.sql
-   ```
+Initialization scripts run only when the PostgreSQL data directory is empty. They do not automatically migrate an existing volume. Preserve its current owner and credentials: older project volumes may use ledger_user rather than ledger_owner.
 
-6. **Start the FastAPI application**:
-   ```bash
-   python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --reload
-   ```
+Before migration, create a database backup and test the procedure on a copy. Under the current schema owner, apply in order:
 
----
+1. backend/app/database/schema.sql
+2. backend/app/database/migrations/001_repair.sql
+3. backend/app/database/triggers.sql
+4. Create the ledger_app_role login with a configured password if absent.
+5. backend/app/database/permissions.sql
 
-## 🧪 Verification & Benchmarks
+The new-volume Docker init script contains the parameterized runtime-role creation example. Never paste a real password into a committed SQL file. The management CLI's init action applies the first three files using its configured connection; it therefore requires owner credentials. Restore the restricted application's credentials after maintenance.
 
-### 1. Pytest Test Suite
-Run the automated test suite covering double-entry balancing, concurrency, cryptographic audit chaining, fraud triage, outbox fault tolerance, and RBAC:
-```bash
-python -m pytest -v tests/
-```
+Run the read-only inspection command after migration:
 
-### 2. ML Fraud Model Evaluation (Precision, Recall, F1)
-Evaluate the Isolation Forest anomaly detector on a validation set:
-```bash
-python benchmarking/evaluate_fraud_metrics.py
-```
-**Results:**
-- **Accuracy:** `99.70%`
-- **Precision:** `93.98%`
-- **Recall (Sensitivity):** `100.00%`
-- **F1-Score:** `0.9690`
-- **False Positive Rate:** `0.32%`
-- **ROC-AUC:** `1.0000`
+    python -m backend.app.database.manage inspect
 
-### 3. Concurrency & Deadlock Prevention Demo
-Execute the multi-threaded race condition benchmark:
-```bash
-python benchmarking/demo_concurrency.py
-```
-This script launches concurrent threads transferring funds in opposite directions between the same account pair, confirming:
-- **Zero deadlocks** due to deterministic ascending lock ordering (`account_id ASC`).
-- **Zero lost updates** and precise preservation of total system balance.
+Existing PENDING records and unknown opening balances are reported, not silently reclassified. Resolve ambiguous historical data using source evidence and an explicit repair policy. Do not recompute historical hashes to make verification pass.
 
-### 4. Database Performance Reports
-The `benchmarking/explain_reports/` directory contains full `EXPLAIN ANALYZE` reports:
-- **`fraud_model_metrics.md`**: Validation results across precision, recall, and false positive rates.
-- **`isolation_benchmarks.md`**: Empirical throughput and latency across `Read Committed`, `Repeatable Read`, and `Serializable`.
-- **`index_benchmarks.md`**: Query execution cost reductions achieved with composite indexing.
-- **`partition_benchmarks.md`**: Partition pruning verification across monthly ranges.
-- **`redis_vs_sql_latency.md`**: Latency comparison between Redis in-memory velocity counters ($<1\text{ ms}$) and repeated SQL aggregations ($24\text{ ms}$).
+## API examples
 
----
+Amounts are serialized as fixed two-decimal strings. A transfer request accepts valid source/destination accounts, an optional source-customer device, an optional merchant, and an isolation level.
 
-## 📄 License
+    POST /api/v1/transactions
+    Content-Type: application/json
+    X-User-Role: customer
+    Idempotency-Key: demo-request-0001
 
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+    {
+      "source_account_id": 1,
+      "destination_account_id": 2,
+      "amount": "250.00",
+      "device_id": 1,
+      "isolation_level": "READ COMMITTED"
+    }
+
+HTTP 201 means a transfer attempt was recorded. Inspect status and decision:
+
+| status | decision | Meaning |
+|---|---|---|
+| COMMITTED | APPROVE | Funds moved |
+| COMMITTED | REVIEW | Funds moved and an alert was created |
+| ROLLED_BACK | ROLLBACK | Funds did not move; source account was frozen |
+
+The `Idempotency-Key` header is required for every transfer request. Retry an uncertain transfer with the same key and identical payload. Reusing a key with different data returns 409. The browser supplies a key automatically.
+
+Useful endpoints include /accounts, /transactions, /transactions/{id}, /fraud/alerts, /fraud/alerts/{id}/review, /audit/verify/chain, /accounts/reconcile/all, /admin/status, and /admin/outbox/status. Analyst/admin endpoints enforce the demo-role policy. Interactive API documentation lists parameter constraints.
+
+## Tests
+
+The default suite creates temporary SQLite databases, temporary model paths, and isolated in-memory auxiliary state. It does not reseed the configured application database or replace the shipped model.
+
+    python -m pytest -q -p no:cacheprovider
+
+PostgreSQL tests are marked postgres and require a separately created disposable database. Their fixtures reset the public schema in that database. A name ending in _test is required, but the name alone is not proof that data is disposable.
+
+    $env:TEST_POSTGRES_DB = "ledgerguard_test"
+    $env:TEST_POSTGRES_HOST = "127.0.0.1"
+    $env:TEST_POSTGRES_PORT = "5432"
+    $env:TEST_POSTGRES_USER = "postgres"
+    $env:TEST_POSTGRES_PASSWORD = "<password for disposable test server>"
+    $env:TEST_POSTGRES_ALLOW_RESET = "YES"
+    python -m pytest -q -m postgres -p no:cacheprovider
+
+The explicit reset confirmation is required because the PostgreSQL fixtures drop the target database's `public` schema. Set it only after confirming the database is disposable. Use only test-server credentials. Missing service checks are skips, not proof that PostgreSQL guarantees passed. Browser verification and exact executed results are recorded in [documentation/LedgerGuard_Implementation_Record.md](./documentation/LedgerGuard_Implementation_Record.md).
+
+## Demonstrations and evaluation
+
+The concurrency script posts two real transfers, checks every outcome, and verifies balances, four ledger legs, reconciliation, and audit integrity. It refuses ordinary database names and never resets balances. Configure a disposable seeded PostgreSQL database ending in _test or _demo, then run:
+
+    python benchmarking/demo_concurrency.py --confirm-disposable --isolation "READ COMMITTED"
+
+This is a concurrency correctness demonstration, not a throughput benchmark. It can fail if the actual fraud engine declines an attempt; do not suppress that result.
+
+Evaluate a loadable trained model on explicitly synthetic data:
+
+    python benchmarking/evaluate_fraud_metrics.py --seed 123 --output .test-artifacts/fraud-evaluation.json
+
+The evaluation reports both model-only and model-plus-rule metrics, dataset parameters, model hash, and library version. It refuses to report model metrics if inference falls back. The generator is intentionally simple; its scores do not establish real-world fraud performance. No historical report is overwritten unless you explicitly choose its path.
+
+The UI's isolation chart contains labeled historical illustrative estimates. It is not a live measurement. Historical benchmark documents and academic reports are retained for reference and may describe an older implementation.
+
+## Known limits
+
+- SQLite demonstrates supported workflows only; use PostgreSQL tests for database-level concurrency and audit guarantees.
+- Caller-selected roles do not provide production authentication or customer ownership isolation.
+- An unanchored audit hash chain detects internal edits and broken links but cannot prove removal of its entire tail.
+- The audit serialization strategy favors correctness over concurrent write throughput.
+- Cross-store delivery is at least once. External writes must remain idempotent; no distributed exactly-once claim is made.
+- Memory-mode evidence is not durable and is not acknowledged as SENT.
+- Existing records without trustworthy opening-balance or transfer context remain unresolved instead of receiving invented values.
+- Automatic unfreeze, compensating financial reversals, live throughput benchmarking, and payment-provider integration are outside this release.
+- The installed model may be incompatible with a different scikit-learn version; the admin status shows fallback explicitly. Train and evaluate a new artifact at an explicit path before replacing it.
+
+The repair requirements and acceptance scenarios are in documentation/LedgerGuard_Repair_PRD.md. Refer to the implementation record for completed checks, remaining gaps, and future work.

@@ -27,11 +27,13 @@ $$ LANGUAGE plpgsql;
 
 -- Deferred constraint trigger on LEDGER_ENTRY
 DROP TRIGGER IF EXISTS trigger_check_ledger_balance ON LEDGER_ENTRY;
-CREATE CONSTRAINT TRIGGER trigger_check_ledger_balance
-AFTER INSERT OR UPDATE ON LEDGER_ENTRY
-DEFERRABLE INITIALLY DEFERRED
-FOR EACH ROW
-EXECUTE FUNCTION check_ledger_balance();
+-- PostgreSQL constraint triggers must be attached to leaf tables.
+DO $$ DECLARE leaf REGCLASS; BEGIN
+    FOR leaf IN SELECT relid FROM pg_partition_tree('ledger_entry') WHERE isleaf LOOP
+        EXECUTE format('DROP TRIGGER IF EXISTS trigger_check_ledger_balance ON %s', leaf);
+        EXECUTE format('CREATE CONSTRAINT TRIGGER trigger_check_ledger_balance AFTER INSERT ON %s DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_ledger_balance()', leaf);
+    END LOOP;
+END $$;
 
 
 -- 2. Audit Hash-Chaining Trigger Function
@@ -60,10 +62,7 @@ BEGIN
     PERFORM pg_advisory_xact_lock(99999);
 
     -- Retrieve the most recent row_hash from AUDIT_LOG
-    SELECT row_hash INTO v_prev_hash
-    FROM AUDIT_LOG
-    ORDER BY audit_id DESC
-    LIMIT 1;
+    SELECT row_hash INTO v_prev_hash FROM AUDIT_CHAIN_HEAD WHERE singleton=TRUE FOR UPDATE;
 
     IF v_prev_hash IS NULL THEN
         v_prev_hash := REPEAT('0', 64);
@@ -81,9 +80,11 @@ BEGIN
     INSERT INTO AUDIT_LOG (table_name, operation, old_data, new_data, prev_hash, row_hash, created_at)
     VALUES (TG_TABLE_NAME, v_op, v_old_data, v_new_data, v_prev_hash, v_row_hash, NOW());
 
+    UPDATE AUDIT_CHAIN_HEAD SET row_hash=v_row_hash WHERE singleton=TRUE;
+
     RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp;
 
 -- Attach Audit Triggers to Audited Tables
 DROP TRIGGER IF EXISTS audit_customer_trigger ON CUSTOMER;
@@ -140,4 +141,32 @@ DROP TRIGGER IF EXISTS audit_outbox_trigger ON OUTBOX;
 CREATE TRIGGER audit_outbox_trigger
 AFTER INSERT OR UPDATE OR DELETE ON OUTBOX
 FOR EACH ROW EXECUTE FUNCTION audit_trigger_func();
+
+-- Posted legs are immutable. Corrections require a separate balanced transaction.
+CREATE OR REPLACE FUNCTION reject_ledger_mutation() RETURNS TRIGGER AS $$
+BEGIN RAISE EXCEPTION 'Posted ledger entries are immutable'; END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS ledger_immutable ON LEDGER_ENTRY;
+CREATE TRIGGER ledger_immutable BEFORE UPDATE OR DELETE ON LEDGER_ENTRY
+FOR EACH ROW EXECUTE FUNCTION reject_ledger_mutation();
+
+CREATE OR REPLACE FUNCTION validate_transfer_commit() RETURNS TRIGGER AS $$
+DECLARE debit NUMERIC; credit NUMERIC; legs BIGINT; current_status TEXT;
+BEGIN
+    SELECT status INTO current_status FROM TRANSACTION WHERE txn_id=NEW.txn_id;
+    SELECT COALESCE(SUM(amount) FILTER (WHERE direction='DEBIT'),0),
+           COALESCE(SUM(amount) FILTER (WHERE direction='CREDIT'),0),COUNT(*)
+    INTO debit,credit,legs FROM LEDGER_ENTRY WHERE txn_id=NEW.txn_id;
+    IF current_status='COMMITTED' AND NEW.txn_type='TRANSFER' AND (debit<>credit OR debit<=0 OR legs<>2) THEN
+        RAISE EXCEPTION 'Committed transfer requires two balanced nonzero ledger entries';
+    END IF;
+    IF current_status='ROLLED_BACK' AND legs<>0 THEN
+        RAISE EXCEPTION 'Declined transfer cannot have posted ledger entries';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS transfer_commit_valid ON TRANSACTION;
+CREATE CONSTRAINT TRIGGER transfer_commit_valid AFTER INSERT OR UPDATE ON TRANSACTION
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION validate_transfer_commit();
 

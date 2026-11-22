@@ -1,121 +1,39 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{% block title %}LedgerGuard | LedgerGuard{% endblock %}</title>
-  <link rel="stylesheet" href="/static/css/style.css">
-  <script src="https://unpkg.com/htmx.org@1.9.10"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ page_title }} · LedgerGuard</title>
+<link rel="stylesheet" href="{{ url_for('static',path='css/style.css') }}">
+<script src="{{ url_for('static',path='js/app.js') }}" defer></script>
 </head>
-
-<body>
-
-  <!-- Navigation Bar -->
-  <header class="navbar">
-    <div class="nav-container">
-      <a href="/" class="logo">
-        <div class="logo-icon">LG</div>
-        <span>LedgerGuard</span>
-      </a>
-      <nav style="display:flex; align-items:center; gap:1.5rem;">
-        <ul class="nav-links">
-          <li><a href="/" class="nav-link {% if active_page == 'dashboard' %}active{% endif %}">🏠 Dashboard</a></li>
-          <li><a href="/ui/transfer" class="nav-link {% if active_page == 'transfer' %}active{% endif %}">💸 Transfer</a></li>
-          <li><a href="/ui/history" class="nav-link {% if active_page == 'history' %}active{% endif %}">📒 Ledger</a></li>
-          {% if current_role in ['analyst', 'admin'] %}
-          <li><a href="/ui/alerts" class="nav-link {% if active_page == 'alerts' %}active{% endif %}">🚨 Fraud Alerts</a></li>
-          {% endif %}
-          {% if current_role == 'admin' %}
-          <li><a href="/ui/audit" class="nav-link {% if active_page == 'audit' %}active{% endif %}">🔒 Audit Chain</a></li>
-          <li><a href="/ui/benchmarks" class="nav-link {% if active_page == 'benchmarks' %}active{% endif %}">⚡ Benchmarks</a></li>
-          {% endif %}
-        </ul>
-
-        <!-- Role Context Switcher -->
-        <div class="role-switcher-box" style="display:flex; align-items:center; gap:0.5rem; background:rgba(255,255,255,0.06); padding:0.35rem 0.75rem; border-radius:20px; border:1px solid rgba(255,255,255,0.12);">
-          <span style="font-size:0.75rem; text-transform:uppercase; letter-spacing:0.05em; color:var(--text-muted); font-weight:700;">Role:</span>
-          <select id="user-role-select" onchange="switchRole(this.value)" style="background:transparent; color:#fff; border:none; outline:none; font-size:0.85rem; font-weight:600; cursor:pointer;">
-            <option value="customer" {% if current_role == 'customer' %}selected{% endif %} style="background:#0f172a; color:#fff;">👤 Customer</option>
-            <option value="analyst" {% if current_role == 'analyst' %}selected{% endif %} style="background:#0f172a; color:#fff;">🛡️ Fraud Analyst</option>
-            <option value="admin" {% if current_role == 'admin' %}selected{% endif %} style="background:#0f172a; color:#fff;">⚡ System Admin</option>
-          </select>
-        </div>
-      </nav>
-    </div>
-  </header>
-
-  <!-- Main Content Body -->
-  <main class="main-content">
-    {% block content %}{% endblock %}
-  </main>
-
-  <!-- Footer -->
-  <footer class="footer">
-    <p>Financial Transaction Ledger with Real-Time Fraud Triage &nbsp;•&nbsp; PostgreSQL 15+ Source of Truth
-      &nbsp;•&nbsp; Isolation Forest ML Fraud Scoring &nbsp;•&nbsp; SHA-256 Hash Chain Audit</p>
-  </footer>
-
-  <!-- Toast Container -->
-  <div id="toast-container"></div>
-
-  <script>
-    function showToast(message, type = 'success') {
-      const container = document.getElementById('toast-container');
-      const icons = { success: '✅', warning: '⚠️', error: '❌' };
-      const toast = document.createElement('div');
-      toast.className = `toast toast-${type}`;
-      toast.innerHTML = `<span>${icons[type]}</span><span>${message}</span>`;
-      container.appendChild(toast);
-      setTimeout(() => toast.remove(), 4200);
-    }
-
-    async function switchRole(newRole) {
-      try {
-        await fetch('/api/v1/auth/role', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ role: newRole })
-        });
-        document.cookie = `user_role=${newRole}; path=/; max-age=86400; SameSite=Lax`;
-        window.location.reload();
-      } catch (err) {
-        showToast('Error switching role: ' + err.message, 'error');
-      }
-    }
-
-    function getActiveRole() {
-      const match = document.cookie.match(new RegExp('(^| )user_role=([^;]+)'));
-      return match ? match[2].toLowerCase() : '{{ current_role | default("customer") }}';
-    }
-
-    // Format all UTC timestamps into user's local timezone (e.g., IST)
-    document.addEventListener("DOMContentLoaded", () => {
-      document.querySelectorAll(".utc-timestamp").forEach(el => {
-        const raw = el.getAttribute("data-utc") || el.textContent.trim();
-        if (!raw) return;
-        // Parse UTC timestamp (e.g., "2026-11-01 17:55:59" or "2026-11-01T17:55:59Z")
-        let isoStr = raw.replace(" ", "T");
-        if (!isoStr.endsWith("Z") && !isoStr.includes("+")) {
-          isoStr += "Z";
-        }
-        const d = new Date(isoStr);
-        if (!isNaN(d.getTime())) {
-          el.textContent = d.toLocaleString(undefined, {
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-            hour12: false
-          }).replace(',', '');
-        }
-      });
-    });
-  </script>
-
+<body data-page="{{ active_page }}" data-role="{{ current_role }}" data-mode="{{ database_mode }}">
+<a class="skip-link" href="#main">Skip to content</a>
+<aside class="sidebar">
+<a href="/" class="brand"><span class="brand-mark">L<span>G</span></span><span>LedgerGuard<small>FINANCIAL OPERATIONS</small></span></a>
+<div class="nav-label">WORKSPACE</div>
+<nav aria-label="Main navigation">
+{% for key,path,label,icon in [('index','/','Overview','01'),('transfer','/ui/transfer','Transfer money','02'),('history','/ui/history','Transaction history','03')] %}
+<a href="{{ path }}" {% if active_page==key %}aria-current="page"{% endif %}><span class="nav-icon">{{ icon }}</span>{{ label }}</a>
+{% endfor %}
+{% if current_role in ['analyst','admin'] %}<a href="/ui/alerts" {% if active_page=='alerts' %}aria-current="page"{% endif %}><span class="nav-icon">04</span>Fraud review</a>{% endif %}
+{% if current_role=='admin' %}
+<a href="/ui/audit" {% if active_page=='audit' %}aria-current="page"{% endif %}><span class="nav-icon">05</span>Audit trail</a>
+<a href="/ui/benchmarks" {% if active_page=='benchmarks' %}aria-current="page"{% endif %}><span class="nav-icon">06</span>System operations</a>
+{% endif %}
+</nav>
+<div class="sidebar-note"><span class="eyebrow">BUILT FOR EXPLORATION</span><p>A double-entry ledger with real-time risk decisions.</p><small>Academic demonstration · v1.1</small></div>
+</aside>
+<div class="workspace">
+<header class="topbar"><div class="breadcrumb">Workspace <span>/</span> {{ page_title }}</div><div class="role-control"><label for="role-select">Demo role</label><select id="role-select">{% for role in ['customer','analyst','admin'] %}<option value="{{ role }}" {% if role==current_role %}selected{% endif %}>{{ role|title }}</option>{% endfor %}</select><span class="avatar">{{ current_role[0]|upper }}</span></div></header>
+<main id="main">
+<div class="page-heading"><div><div class="eyebrow">LEDGERGUARD WORKSPACE</div><h1>{{ page_title }}</h1><p>{% block subtitle %}{% endblock %}</p></div><div class="environment">{{ database_mode|upper }}<small>{{ 'Full database mode' if database_mode=='postgres' else 'Limited local demo' }}</small></div></div>
+{% if database_mode=='sqlite' %}<div class="notice">Local demo mode. PostgreSQL audit, isolation levels, and materialized views are unavailable.</div>{% endif %}
+<div id="page-error" class="feedback error" role="alert" hidden></div>
+{% block content %}{% endblock %}
+<footer>Demo roles are selectable by anyone and do not provide authentication. <span>Amounts in INR · Times shown in your timezone</span></footer>
+</main>
+</div>
+<div id="toast" class="toast" role="status" hidden></div>
+<dialog id="detail-dialog" aria-labelledby="dialog-title"><div class="panel-header"><h2 id="dialog-title">Transaction details</h2><button type="button" id="close-dialog" class="button quiet">Close</button></div><div id="dialog-body"></div></dialog>
 </body>
-
 </html>

@@ -1,90 +1,99 @@
-import time
+"""Measured opposite-direction transfers, restricted to disposable PostgreSQL data."""
+import argparse
+import json
 import logging
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from pathlib import Path
+
+# Preserve invocation from arbitrary working directories.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from backend.app.config import settings
 from backend.app.repositories.db import db_manager
 from backend.app.services.ledger_service import ledger_service
+from backend.app.services.audit_service import audit_service
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - [%(threadName)s] - %(levelname)s - %(message)s")
 logger = logging.getLogger("ConcurrencyDemo")
 
-def run_concurrent_transfer_demo():
-    """
-    Demonstrates deterministic row-level locking (account_id ASC) preventing lost updates
-    and deadlocks under concurrent transfers in opposite directions.
-    """
-    print("\n=======================================================================")
-    print(" 🔒 POSTGRESQL CONCURRENT TRANSFER LOCKING & DEADLOCK PREVENTION DEMO ")
-    print("=======================================================================\n")
 
-    # 1. Fetch two active account IDs
+def run_concurrent_transfer_demo(confirm_disposable=False, isolation="READ COMMITTED"):
+    if not confirm_disposable:
+        raise ValueError("Pass --confirm-disposable; this demonstration posts real transfers.")
+    if not db_manager.use_postgres or not settings.POSTGRES_DB.endswith(("_test", "_demo")):
+        raise ValueError("Use PostgreSQL and a disposable database named with _test or _demo suffix.")
+
     with db_manager.get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT account_id, balance FROM ACCOUNT WHERE status = 'ACTIVE' LIMIT 2;")
-            rows = cur.fetchall()
-            if len(rows) < 2:
-                print("Error: Need at least 2 active accounts in database to run demo.")
-                return
+            cur.execute("SELECT account_id, balance FROM ACCOUNT WHERE status='ACTIVE' ORDER BY account_id LIMIT 2")
+            accounts = cur.fetchall()
+            if len(accounts) != 2 or any(Decimal(str(row["balance"])) < Decimal("500") for row in accounts):
+                raise ValueError("Two active accounts with at least INR 500 each are required.")
+            ids = [row["account_id"] for row in accounts]
+            before_total = sum(Decimal(str(row["balance"])) for row in accounts)
+            cur.execute("SELECT COUNT(*) AS count FROM LEDGER_ENTRY")
+            before_entries = cur.fetchone()["count"]
+            devices = {}
+            for account_id in ids:
+                cur.execute("""SELECT d.device_id FROM DEVICE d JOIN ACCOUNT a
+                    ON a.customer_id=d.customer_id WHERE a.account_id=%s ORDER BY d.device_id LIMIT 1""",
+                    (account_id,))
+                row = cur.fetchone()
+                devices[account_id] = row["device_id"] if row else None
 
-            acc1 = rows[0]['account_id']
-            acc2 = rows[1]['account_id']
+    def transfer(pair):
+        source, destination = pair
+        return ledger_service.execute_transfer(source, destination, "500.00",
+            device_id=devices[source], isolation_level=isolation, max_retries=5)
 
-            # Reset balances for demo
-            cur.execute("UPDATE ACCOUNT SET balance = 10000.00 WHERE account_id IN (%s, %s);", (acc1, acc2))
-            conn.commit()
+    started = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(transfer, [ids, list(reversed(ids))]))
+    elapsed = time.perf_counter() - started
 
-    print(f"Initial State: Account #{acc1} = ₹10,000.00 | Account #{acc2} = ₹10,000.00")
-    print(f"Total Initial System Balance: ₹20,000.00\n")
-    print("Launching 2 concurrent threads transferring in OPPOSITE directions simultaneously...")
-
-    def transfer_direction_1():
-        logger.info(f"Thread-1 initiating transfer: Acc #{acc1} -> Acc #{acc2} (₹500.00)")
-        res = ledger_service.execute_transfer(
-            source_account_id=acc1,
-            destination_account_id=acc2,
-            amount=500.00,
-            device_id=1
-        )
-        logger.info(f"Thread-1 completed: status={res['status']}, txn_id={res['txn_id']}")
-        return res
-
-    def transfer_direction_2():
-        logger.info(f"Thread-2 initiating transfer: Acc #{acc2} -> Acc #{acc1} (₹500.00)")
-        res = ledger_service.execute_transfer(
-            source_account_id=acc2,
-            destination_account_id=acc1,
-            amount=500.00,
-            device_id=2
-        )
-        logger.info(f"Thread-2 completed: status={res['status']}, txn_id={res['txn_id']}")
-        return res
-
-    start_time = time.time()
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        f1 = executor.submit(transfer_direction_1)
-        f2 = executor.submit(transfer_direction_2)
-        r1 = f1.result()
-        r2 = f2.result()
-    elapsed = time.time() - start_time
-
-    # Verify final balances
     with db_manager.get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT account_id, balance FROM ACCOUNT WHERE account_id IN (%s, %s);", (acc1, acc2))
-            final_rows = cur.fetchall()
-            b1 = float(final_rows[0]['balance']) if final_rows[0]['account_id'] == acc1 else float(final_rows[1]['balance'])
-            b2 = float(final_rows[1]['balance']) if final_rows[1]['account_id'] == acc2 else float(final_rows[0]['balance'])
-            tot = b1 + b2
+            cur.execute("SELECT balance FROM ACCOUNT WHERE account_id IN (%s,%s)", tuple(ids))
+            after_total = sum(Decimal(str(row["balance"])) for row in cur.fetchall())
+            cur.execute("SELECT COUNT(*) AS count FROM LEDGER_ENTRY")
+            added_entries = cur.fetchone()["count"] - before_entries
 
-    print("\n-----------------------------------------------------------------------")
-    print(f"Final State: Account #{acc1} = ₹{b1:.2f} | Account #{acc2} = ₹{b2:.2f}")
-    print(f"Total Final System Balance: ₹{tot:.2f}")
-    print(f"Execution Time: {elapsed * 1000:.2f} ms")
-    print("-----------------------------------------------------------------------")
-    if tot == 20000.00:
-        print("✔ DEMO SUCCESS: Zero lost updates! Lock-ordering (account_id ASC) prevented deadlocks.")
-    else:
-        print("❌ DEMO FAILURE: Inconsistent total balance detected.")
-    print("=======================================================================\n")
+    committed = all(row["status"] == "COMMITTED" for row in results)
+    conserved = after_total == before_total
+    balanced = all(row["verdict"] == "MATCH" for account_id in ids
+        for row in ledger_service.reconcile_balances(account_id))
+    audit = audit_service.verify_hash_chain()
+    passed = committed and conserved and added_entries == 4 and balanced and audit["is_valid"]
+    report = {
+        "database_mode": "postgres",
+        "isolation": isolation,
+        "concurrent_requests": 2,
+        "elapsed_ms": round(elapsed * 1000, 3),
+        "transaction_ids": [row["txn_id"] for row in results],
+        "outcomes": [row["status"] for row in results],
+        "balance_before": format(before_total, ".2f"),
+        "balance_after": format(after_total, ".2f"),
+        "ledger_entries_added": added_entries,
+        "reconciliation_matches": balanced,
+        "audit_valid": audit["is_valid"],
+        "passed": passed,
+        "scope": "Two transfers on disposable data; not a throughput benchmark or proof of deadlock freedom.",
+    }
+    print(json.dumps(report, indent=2))
+    if not passed:
+        raise RuntimeError("Concurrency demonstration did not meet all accounting and audit checks.")
+    return report
+
 
 if __name__ == "__main__":
-    run_concurrent_transfer_demo()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--confirm-disposable", action="store_true")
+    parser.add_argument("--isolation", choices=["READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE"],
+                        default="READ COMMITTED")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO)
+    run_concurrent_transfer_demo(args.confirm_disposable, args.isolation)

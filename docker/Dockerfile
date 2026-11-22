@@ -4,7 +4,8 @@ WORKDIR /app
 
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -17,8 +18,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy project files
-COPY . /app/
+# Copy only runtime source; never embed local databases, .env, virtual environments,
+# test artifacts, or the private Python installation in the application image.
+COPY backend /app/backend
+COPY frontend /app/frontend
+COPY benchmarking /app/benchmarking
 
 # Expose FastAPI application port
 EXPOSE 8000

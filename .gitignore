@@ -39,3 +39,6 @@ ledger.db
 # IDE
 .vscode/
 .idea/
+.runtime/
+.env
+.test-artifacts/

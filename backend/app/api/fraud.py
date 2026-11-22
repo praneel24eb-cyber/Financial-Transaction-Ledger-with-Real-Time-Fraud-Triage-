@@ -1,75 +1,42 @@
-from typing import List, Optional
-from fastapi import APIRouter, HTTPException, Query, Depends, status
-from backend.app.models.schemas import AnalystReviewCreate, AnalystReviewResponse, FraudAlertResponse, AnalystResponse
-from backend.app.repositories.db import db_manager
-from backend.app.repositories.mongo_repo import mongo_repo
+from fastapi import APIRouter, Depends, HTTPException, Query
 from backend.app.api.security import require_analyst_or_admin
+from backend.app.models.schemas import AnalystReviewCreate, AnalystReviewResponse
+from backend.app.repositories.db import db_manager
+from backend.app.services import query_service as queries
+from backend.app.services.ledger_service import utcnow
 
-router = APIRouter(prefix="/fraud", tags=["Fraud Triage & Alerts"])
+router=APIRouter(prefix="/fraud",tags=["Fraud triage"],dependencies=[Depends(require_analyst_or_admin)])
 
-@router.get("/alerts", response_model=List[FraudAlertResponse])
-def list_fraud_alerts(status_filter: Optional[str] = Query(default=None, pattern="^(OPEN|REVIEWED|DISMISSED)$")):
-    with db_manager.get_connection() as conn:
-        with conn.cursor() as cur:
-            if status_filter:
-                cur.execute(
-                    "SELECT alert_id, result_id, severity, status, created_at FROM FRAUD_ALERT WHERE status = %s ORDER BY alert_id DESC;",
-                    (status_filter,)
-                )
-            else:
-                cur.execute("SELECT alert_id, result_id, severity, status, created_at FROM FRAUD_ALERT ORDER BY alert_id DESC;")
-            rows = cur.fetchall()
+@router.get("/alerts")
+def list_fraud_alerts(status_filter: str | None = Query(None,pattern="^(OPEN|REVIEWED|DISMISSED)$"),
+    severity: str | None = Query(None,pattern="^(LOW|MEDIUM|HIGH)$"),
+    limit: int = Query(50,ge=1,le=100),offset: int = Query(0,ge=0)):
+    return queries.alerts(status_filter,severity,limit,offset)
 
-            alerts = []
-            for r in rows:
-                alert_dict = dict(r)
-                alert_id = alert_dict["alert_id"]
-                evidence = mongo_repo.get_alert_evidence(alert_id)
-                alert_dict["evidence"] = evidence
-                alerts.append(alert_dict)
-
-            return alerts
-
-@router.get("/analysts", response_model=List[AnalystResponse])
+@router.get("/analysts")
 def list_analysts():
-    with db_manager.get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT analyst_id, name, role FROM ANALYST ORDER BY analyst_id ASC;")
-            rows = cur.fetchall()
-            return [dict(r) for r in rows]
+    return queries.select("SELECT * FROM ANALYST ORDER BY analyst_id")
 
-@router.post("/alerts/{alert_id}/review", response_model=AnalystReviewResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_analyst_or_admin)])
+@router.post("/alerts/{alert_id}/review",response_model=AnalystReviewResponse,status_code=201)
 def submit_analyst_review(alert_id: int, payload: AnalystReviewCreate):
-    """
-    Records human Fraud Analyst review decision (CONFIRM_FRAUD, FALSE_POSITIVE, ESCALATE).
-    Requires 'analyst' or 'admin' role via X-User-Role header.
-    """
     with db_manager.get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT alert_id, status FROM FRAUD_ALERT WHERE alert_id = %s;", (alert_id,))
-            alert = cur.fetchone()
-
+            db_manager.begin_write(cur)
+            query="SELECT status FROM FRAUD_ALERT WHERE alert_id=%s"
+            cur.execute(query + (" FOR UPDATE" if db_manager.use_postgres else ""),(alert_id,))
+            alert=cur.fetchone()
             if not alert:
-                raise HTTPException(status_code=404, detail=f"Fraud alert ID {alert_id} not found.")
-
-            if alert['status'] == 'REVIEWED':
-                raise HTTPException(status_code=409, detail=f"Alert ID {alert_id} has already been reviewed.")
-
-            # Validate analyst exists
-            cur.execute("SELECT analyst_id FROM ANALYST WHERE analyst_id = %s;", (payload.analyst_id,))
+                raise HTTPException(404,"Alert not found.")
+            if alert["status"] != "OPEN":
+                raise HTTPException(409,"This alert has already been closed.")
+            cur.execute("SELECT analyst_id FROM ANALYST WHERE analyst_id=%s",(payload.analyst_id,))
             if not cur.fetchone():
-                raise HTTPException(status_code=404, detail=f"Analyst ID {payload.analyst_id} not found.")
-
-            try:
-                cur.execute(
-                    "INSERT INTO ANALYST_REVIEW (alert_id, analyst_id, decision, reviewed_at) VALUES (%s, %s, %s, NOW()) RETURNING review_id, alert_id, analyst_id, decision, reviewed_at;",
-                    (alert_id, payload.analyst_id, payload.decision)
-                )
-                review_row = cur.fetchone()
-                cur.execute("UPDATE FRAUD_ALERT SET status = 'REVIEWED' WHERE alert_id = %s;", (alert_id,))
-                conn.commit()
-                return dict(review_row)
-            except Exception as e:
-                conn.rollback()
-                raise HTTPException(status_code=400, detail=str(e))
-
+                raise HTTPException(404,"Analyst not found.")
+            cur.execute("""INSERT INTO ANALYST_REVIEW(alert_id,analyst_id,decision,notes,reviewed_at)
+                VALUES (%s,%s,%s,%s,%s) RETURNING *""",
+                (alert_id,payload.analyst_id,payload.decision,payload.notes.strip(),utcnow()))
+            review=cur.fetchone()
+            state={"CONFIRM_FRAUD":"REVIEWED","FALSE_POSITIVE":"DISMISSED","ESCALATE":"OPEN"}[payload.decision]
+            cur.execute("UPDATE FRAUD_ALERT SET status=%s WHERE alert_id=%s",(state,alert_id))
+            conn.commit()
+            return review

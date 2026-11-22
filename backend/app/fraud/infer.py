@@ -13,10 +13,8 @@ class FraudInferenceEngine:
         self._load_model()
 
     def _load_model(self):
-        # Fix 5: Path portability via pathlib.Path (directly in backend/app/fraud/isolation_forest.joblib)
         from pathlib import Path
-        model_file = Path(__file__).resolve().parent / "isolation_forest.joblib"
-        target_path = str(model_file) if model_file.exists() else settings.MODEL_PATH
+        target_path = str(Path(settings.MODEL_PATH).resolve())
 
         if not os.path.exists(target_path):
             logger.warning(f"IsolationForest model file not found at {target_path}.")
@@ -24,10 +22,17 @@ class FraudInferenceEngine:
             return
 
         try:
-            self.model_meta = joblib.load(target_path)
+            metadata = joblib.load(target_path)
+            model = metadata.get("model") if isinstance(metadata, dict) else None
+            if not callable(getattr(model, "decision_function", None)):
+                raise ValueError("Model artifact has no compatible decision_function.")
+            feature_count = getattr(model, "n_features_in_", 5)
+            if feature_count != 5:
+                raise ValueError("Model artifact does not use the five-feature input shape.")
+            self.model_meta = metadata
             logger.info(f"Loaded IsolationForest model version {self.model_meta.get('version')}")
-        except Exception as e:
-            logger.error(f"Error loading fraud model file ({e}). Model set to None for fail-safe fallback.")
+        except Exception:
+            logger.exception("Fraud model artifact is invalid; fail-safe review fallback is active.")
             self.model_meta = None
 
     def score_transaction(self, feature_dict: Dict[str, Any]) -> Tuple[int, str, str]:
@@ -41,7 +46,8 @@ class FraudInferenceEngine:
         rather than blindly approving or throwing an unhandled exception.
         """
         # Check model availability for fail-safe fallback
-        if self.model_meta is None or "model" not in self.model_meta:
+        if (not isinstance(self.model_meta, dict)
+                or not callable(getattr(self.model_meta.get("model"), "decision_function", None))):
             logger.warning("Fraud model unavailable. Applying fail-safe fallback: routing to manual review (REVIEW).")
             return 65, "REVIEW", "FAILSAFE_FALLBACK"
 

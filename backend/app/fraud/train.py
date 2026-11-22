@@ -2,6 +2,9 @@ import os
 import joblib
 import numpy as np
 import logging
+import tempfile
+from pathlib import Path
+from datetime import datetime, timezone
 from sklearn.ensemble import IsolationForest
 from backend.app.config import settings
 from backend.app.repositories.db import db_manager
@@ -25,12 +28,12 @@ def train_isolation_forest_model():
                 query = """
                     SELECT 
                         l.amount,
-                        EXTRACT(HOUR FROM t.initiated_at) as hour_of_day,
+                        t.initiated_at,
                         COALESCE(m.country, 'IN') as merchant_country,
                         t.device_id,
                         l.account_id
                     FROM LEDGER_ENTRY l
-                    JOIN TRANSACTION t ON l.txn_id = t.txn_id
+                    JOIN "transaction" t ON l.txn_id = t.txn_id
                     LEFT JOIN MERCHANT m ON t.merchant_id = m.merchant_id
                     WHERE l.direction = 'DEBIT';
                 """
@@ -39,7 +42,10 @@ def train_isolation_forest_model():
 
                 for r in rows:
                     amt = float(r['amount'])
-                    hr = float(r['hour_of_day']) if r['hour_of_day'] is not None else 12.0
+                    timestamp = r['initiated_at']
+                    if isinstance(timestamp, str):
+                        timestamp = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+                    hr = float(timestamp.hour) if timestamp else 12.0
                     loc_change = 1.0 if r['merchant_country'] != 'IN' else 0.0
                     # Velocity & deviation estimates from seeded data
                     vel = 1.0 if amt < 10000 else 5.0
@@ -100,10 +106,25 @@ def train_isolation_forest_model():
         "max_score": max_score,
         "version": settings.MODEL_VERSION
     }
+    model_metadata.update(trained_at=datetime.now(timezone.utc).isoformat(),
+        synthetic_samples=len(syn_X), historical_samples=len(feature_matrix),
+        feature_names=["amount", "velocity_1h", "deviation_30d_pct", "hour_of_day", "location_change"],
+        provenance="Synthetic patterns plus historical rows with estimated velocity and deviation; not a real-world fraud dataset.")
 
-    os.makedirs(os.path.dirname(settings.MODEL_PATH), exist_ok=True)
-    joblib.dump(model_metadata, settings.MODEL_PATH)
+    target = Path(settings.MODEL_PATH).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".model-", suffix=".joblib", dir=target.parent)
+    os.close(descriptor)
+    try:
+        joblib.dump(model_metadata, temporary)
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    from backend.app.fraud.infer import fraud_engine
+    fraud_engine._load_model()
     logger.info(f"Successfully trained and serialized IsolationForest model to {settings.MODEL_PATH} (version: {settings.MODEL_VERSION})")
+    return model_metadata
 
 if __name__ == "__main__":
     train_isolation_forest_model()

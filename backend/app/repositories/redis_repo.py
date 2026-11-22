@@ -1,133 +1,91 @@
-import logging
+"""One-hour, event-time velocity with atomic deduplication and bounded retention."""
 import time
-from typing import List, Optional
+import threading
 import redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 from backend.app.config import settings
-
-logger = logging.getLogger(__name__)
 
 class RedisRepository:
     def __init__(self):
-        self.enabled = False
-        try:
-            self.client = redis.Redis(
-                host=settings.REDIS_HOST,
-                port=settings.REDIS_PORT,
-                decode_responses=True,
-                socket_timeout=1.0
-            )
-            self.client.ping()
-            self.enabled = True
-            logger.info("Connected to Redis 7+")
-        except Exception as e:
-            logger.warning(f"Redis unavailable ({e}). Using in-memory fallback for velocity counters.")
-            self._memory_counters = {}
-            self._memory_sets = {}
+        self._client = None
+        self._memory_counters = {}
+        self._memory_sets = {}
+        self._lock = threading.Lock()
 
-    def increment_velocity(self, account_id: int, window_seconds: int = 600, txn_id: Optional[int] = None) -> int:
-        key = f"velocity:{account_id}"
-        # Fix 3: Idempotency guard per transaction_id prevents double-counting on outbox redeliveries/retries
-        if txn_id is not None:
-            idempotency_key = f"idemp:velocity:{account_id}:{txn_id}"
-            if self.enabled:
-                try:
-                    # SET NX returns True if key was set, None/False if already exists
-                    if not self.client.set(idempotency_key, "1", nx=True, ex=window_seconds * 2):
-                        logger.info(f"Redis velocity increment skipped for already processed txn_id {txn_id}")
-                        return self.get_velocity(account_id, window_seconds)
-                except Exception as e:
-                    logger.warning(f"Redis idempotency check error: {e}")
-            else:
-                if not hasattr(self, "_memory_processed_txns"):
-                    self._memory_processed_txns = set()
-                if (account_id, txn_id) in self._memory_processed_txns:
-                    logger.info(f"In-memory velocity increment skipped for already processed txn_id {txn_id}")
-                    return self.get_velocity(account_id, window_seconds)
-                self._memory_processed_txns.add((account_id, txn_id))
+    @property
+    def client(self):
+        if self._client is None:
+            self._client = redis.Redis(host=settings.REDIS_HOST, port=settings.REDIS_PORT,
+                decode_responses=True, socket_timeout=1, socket_connect_timeout=1,
+                retry=Retry(NoBackoff(), retries=0))
+        return self._client
 
-        if self.enabled:
-            try:
-                val = self.client.incr(key)
-                if val == 1:
-                    self.client.expire(key, window_seconds)
-                return val
-            except Exception as e:
-                logger.warning(f"Redis incr error: {e}")
+    def key(self, name):
+        return f"{settings.REDIS_NAMESPACE}:{name}"
 
-        # In-memory fallback
-        now = time.time()
-        if key not in self._memory_counters:
-            self._memory_counters[key] = []
-        # Filter timestamps within window
-        self._memory_counters[key] = [t for t in self._memory_counters[key] if now - t <= window_seconds]
-        self._memory_counters[key].append(now)
-        return len(self._memory_counters[key])
+    def increment_velocity(self, account_id, window_seconds=3600, txn_id=None, occurred_at=None):
+        now=time.time()
+        timestamp=now if occurred_at is None else float(occurred_at)
+        if txn_id is None:
+            raise ValueError("Velocity events require a transaction ID")
+        if settings.AUXILIARY_MODE == "memory":
+            with self._lock:
+                events=self._memory_counters.setdefault(account_id,{})
+                events={key:value for key,value in events.items() if now-window_seconds < value <= now}
+                if now-window_seconds < timestamp <= now:
+                    events.setdefault(str(txn_id),timestamp)
+                self._memory_counters[account_id]=events
+                return len(events)
+        script="""
+        redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+        if tonumber(ARGV[2]) > tonumber(ARGV[1]) and tonumber(ARGV[2]) <= tonumber(ARGV[5]) then
+            redis.call('ZADD', KEYS[1], 'NX', ARGV[2], ARGV[3])
+        end
+        redis.call('EXPIRE', KEYS[1], ARGV[4])
+        return redis.call('ZCARD', KEYS[1])
+        """
+        return int(self.client.eval(script,1,self.key(f"velocity:{account_id}"),
+            now-window_seconds,timestamp,str(txn_id),window_seconds*2,now))
 
-    def get_velocity(self, account_id: int, window_seconds: int = 600) -> int:
-        key = f"velocity:{account_id}"
-        if self.enabled:
-            try:
-                val = self.client.get(key)
-                return int(val) if val else 0
-            except Exception as e:
-                logger.warning(f"Redis get error: {e}")
+    def get_velocity(self,account_id,window_seconds=3600):
+        cutoff=time.time()-window_seconds
+        now=time.time()
+        if settings.AUXILIARY_MODE == "memory":
+            with self._lock:
+                events=self._memory_counters.get(account_id,{})
+                events={key:value for key,value in events.items() if cutoff < value <= now}
+                self._memory_counters[account_id]=events
+                return len(events)
+        return int(self.client.zcount(self.key(f"velocity:{account_id}"),f"({cutoff}",now))
 
-        # In-memory fallback
-        now = time.time()
-        if key not in self._memory_counters:
-            return 0
-        timestamps = [t for t in self._memory_counters[key] if now - t <= window_seconds]
-        return len(timestamps)
+    def _recent(self,kind,account_id,item_id,write=False):
+        key=self.key(f"{kind}:recent:{account_id}")
+        if settings.AUXILIARY_MODE == "memory":
+            with self._lock:
+                now=time.time()
+                values={k:v for k,v in self._memory_sets.get(key,{}).items() if v > now-86400}
+                if write:
+                    values[str(item_id)]=now
+                self._memory_sets[key]=values
+                return str(item_id) in values
+        if write:
+            with self.client.pipeline(transaction=True) as pipe:
+                pipe.sadd(key,item_id)
+                pipe.expire(key,86400)
+                pipe.execute()
+            return True
+        return bool(self.client.sismember(key,item_id))
 
-    def add_recent_device(self, account_id: int, device_id: int):
-        key = f"device:recent:{account_id}"
-        if self.enabled:
-            try:
-                self.client.sadd(key, device_id)
-                self.client.expire(key, 86400)
-                return
-            except Exception as e:
-                logger.warning(f"Redis sadd error: {e}")
+    def add_recent_device(self,account_id,device_id):
+        return self._recent("device",account_id,device_id,True)
+    def is_known_device(self,account_id,device_id):
+        return self._recent("device",account_id,device_id)
+    def add_recent_merchant(self,account_id,merchant_id):
+        return self._recent("merchant",account_id,merchant_id,True)
+    def is_known_merchant(self,account_id,merchant_id):
+        return self._recent("merchant",account_id,merchant_id)
+    def ping(self):
+        return bool(self.client.ping())
 
-        # In-memory fallback
-        if key not in self._memory_sets:
-            self._memory_sets[key] = set()
-        self._memory_sets[key].add(device_id)
-
-    def is_known_device(self, account_id: int, device_id: int) -> bool:
-        key = f"device:recent:{account_id}"
-        if self.enabled:
-            try:
-                return bool(self.client.sismember(key, device_id))
-            except Exception as e:
-                logger.warning(f"Redis sismember error: {e}")
-
-        # In-memory fallback
-        return device_id in self._memory_sets.get(key, set())
-
-    def add_recent_merchant(self, account_id: int, merchant_id: int):
-        key = f"merchant:recent:{account_id}"
-        if self.enabled:
-            try:
-                self.client.sadd(key, merchant_id)
-                self.client.expire(key, 86400)
-                return
-            except Exception as e:
-                logger.warning(f"Redis sadd merchant error: {e}")
-
-        if key not in self._memory_sets:
-            self._memory_sets[key] = set()
-        self._memory_sets[key].add(merchant_id)
-
-    def is_known_merchant(self, account_id: int, merchant_id: int) -> bool:
-        key = f"merchant:recent:{account_id}"
-        if self.enabled:
-            try:
-                return bool(self.client.sismember(key, merchant_id))
-            except Exception as e:
-                logger.warning(f"Redis sismember merchant error: {e}")
-
-        return merchant_id in self._memory_sets.get(key, set())
-
-redis_repo = RedisRepository()
-
+redis_repo=RedisRepository()

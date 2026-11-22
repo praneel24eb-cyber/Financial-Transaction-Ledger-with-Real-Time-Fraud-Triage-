@@ -185,25 +185,3 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_mv_daily_summary_unique ON mv_daily_transa
 CREATE INDEX IF NOT EXISTS idx_mv_daily_summary_date ON mv_daily_transaction_summary(summary_date);
 
 -- ===================================================================
--- SECURITY / PERMISSIONS LAYER
--- Restricted application role with INSERT-ONLY privileges on AUDIT_LOG
--- ===================================================================
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'ledger_app_role') THEN
-        CREATE ROLE ledger_app_role WITH LOGIN PASSWORD 'ledger_app_password';
-    END IF;
-END
-$$;
-
-GRANT CONNECT ON DATABASE ledger_db TO ledger_app_role;
-GRANT USAGE ON SCHEMA public TO ledger_app_role;
-
--- Operational table permissions
-GRANT SELECT, INSERT, UPDATE ON ACCOUNT, TRANSACTION, LEDGER_ENTRY, FRAUD_RESULT, FRAUD_ALERT, ANALYST, ANALYST_REVIEW, CUSTOMER, DEVICE, MERCHANT, OUTBOX TO ledger_app_role;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ledger_app_role;
-GRANT SELECT ON mv_account_balances, mv_daily_transaction_summary TO ledger_app_role;
-
--- Security Restriction: AUDIT_LOG is strictly INSERT and SELECT only (NO UPDATE / DELETE)
-GRANT SELECT, INSERT ON AUDIT_LOG TO ledger_app_role;
-REVOKE UPDATE, DELETE ON AUDIT_LOG FROM ledger_app_role;

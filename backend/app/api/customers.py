@@ -1,33 +1,32 @@
-from fastapi import APIRouter, HTTPException, status
+import sqlite3
+import psycopg2
+from fastapi import APIRouter, HTTPException
 from backend.app.models.schemas import CustomerCreate, CustomerResponse
 from backend.app.repositories.db import db_manager
+from backend.app.services.ledger_service import utcnow
+from backend.app.services.query_service import select
+from backend.app.api.security import require_admin
+from fastapi import Depends
 
-router = APIRouter(prefix="/customers", tags=["Customers"])
+router=APIRouter(prefix="/customers",tags=["Customers"])
 
-@router.post("", response_model=CustomerResponse, status_code=status.HTTP_201_CREATED)
+@router.post("",response_model=CustomerResponse,status_code=201,dependencies=[Depends(require_admin)])
 def create_customer(payload: CustomerCreate):
-    with db_manager.get_connection() as conn:
-        with conn.cursor() as cur:
-            try:
-                cur.execute(
-                    "INSERT INTO CUSTOMER (name, email, kyc_status, created_at) VALUES (%s, %s, %s, NOW()) RETURNING customer_id, name, email, kyc_status, created_at;",
-                    (payload.name, payload.email, payload.kyc_status)
-                )
-                row = cur.fetchone()
+    try:
+        with db_manager.get_connection() as conn:
+            with conn.cursor() as cur:
+                db_manager.begin_write(cur)
+                cur.execute("""INSERT INTO CUSTOMER(name,email,kyc_status,created_at)
+                    VALUES (%s,%s,%s,%s) RETURNING *""",(payload.name,payload.email,payload.kyc_status,utcnow()))
+                row=cur.fetchone()
                 conn.commit()
-                return dict(row)
-            except Exception as e:
-                conn.rollback()
-                if "UNIQUE" in str(e).upper() or "DUPLICATE" in str(e).upper():
-                    raise HTTPException(status_code=409, detail="A customer with this email address already exists.")
-                raise HTTPException(status_code=400, detail=str(e))
+                return row
+    except (psycopg2.errors.UniqueViolation,sqlite3.IntegrityError):
+        raise HTTPException(409,"Customer email already exists.")
 
-@router.get("/{customer_id}", response_model=CustomerResponse)
+@router.get("/{customer_id}",response_model=CustomerResponse)
 def get_customer(customer_id: int):
-    with db_manager.get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT customer_id, name, email, kyc_status, created_at FROM CUSTOMER WHERE customer_id = %s;", (customer_id,))
-            row = cur.fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail="Customer not found.")
-            return dict(row)
+    rows=select("SELECT * FROM CUSTOMER WHERE customer_id=%s",(customer_id,))
+    if not rows:
+        raise HTTPException(404,"Customer not found.")
+    return rows[0]

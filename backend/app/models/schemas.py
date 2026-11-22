@@ -1,103 +1,75 @@
 from datetime import datetime
-from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, EmailStr, Field
+from decimal import Decimal
+from typing import Annotated, Literal
+from pydantic import BaseModel, EmailStr, Field, PlainSerializer, ConfigDict
 
-# Customer Schemas
+Money = Annotated[Decimal, Field(max_digits=14, decimal_places=2, allow_inf_nan=False),
+                  PlainSerializer(lambda value: format(value, ".2f"), return_type=str)]
+PositiveId = Annotated[int, Field(gt=0)]
+Decision = Literal["APPROVE", "REVIEW", "ROLLBACK"]
+
 class CustomerCreate(BaseModel):
-    name: str = Field(..., min_length=2, max_length=100)
+    name: str = Field(min_length=2, max_length=100)
     email: EmailStr
-    kyc_status: str = Field(default="PENDING", pattern="^(PENDING|VERIFIED|REJECTED)$")
+    kyc_status: Literal["PENDING", "VERIFIED", "REJECTED"] = "PENDING"
 
-class CustomerResponse(BaseModel):
+class CustomerResponse(CustomerCreate):
     customer_id: int
-    name: str
-    email: str
-    kyc_status: str
     created_at: datetime
 
-# Account Schemas
 class AccountCreate(BaseModel):
-    customer_id: int
-    account_type: str = Field(..., pattern="^(SAVINGS|CURRENT|WALLET)$")
-    initial_balance: float = Field(default=0.0, ge=0.0)
+    customer_id: PositiveId
+    account_type: Literal["SAVINGS", "CURRENT", "WALLET"]
+    initial_balance: Money = Field(default=Decimal("0.00"), ge=0)
 
 class AccountResponse(BaseModel):
     account_id: int
     customer_id: int
     account_type: str
-    balance: float
+    balance: Money
     status: str
     created_at: datetime
 
-# Transfer / Transaction Schemas
 class TransferRequest(BaseModel):
-    source_account_id: int
-    destination_account_id: int
-    amount: float = Field(..., gt=0.0)
-    device_id: Optional[int] = None
-    merchant_id: Optional[int] = None
-    isolation_level: Optional[str] = Field(default="READ COMMITTED", pattern="^(READ COMMITTED|REPEATABLE READ|SERIALIZABLE)$")
+    model_config = ConfigDict(extra="forbid")
+    source_account_id: PositiveId
+    destination_account_id: PositiveId
+    amount: Money = Field(gt=0)
+    device_id: PositiveId | None = None
+    merchant_id: PositiveId | None = None
+    isolation_level: Literal["READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE"] = "READ COMMITTED"
 
 class LedgerEntryResponse(BaseModel):
     entry_id: int
     txn_id: int
     account_id: int
     direction: str
-    amount: float
-    created_at: datetime
-
-class FraudResultResponse(BaseModel):
-    result_id: int
-    txn_id: int
-    risk_score: int
-    model_version: str
-    decision: str
+    amount: Money
     created_at: datetime
 
 class TransferResponse(BaseModel):
-    txn_id: Optional[int] = None
-    status: str
+    txn_id: int
+    status: Literal["COMMITTED", "ROLLED_BACK"]
     message: str
-    risk_score: Optional[int] = None
-    decision: Optional[str] = None
-    source_balance: Optional[float] = None
-    destination_balance: Optional[float] = None
-    ledger_entries: List[LedgerEntryResponse] = []
+    risk_score: int
+    decision: Decision
+    model_version: str
+    amount: Money
+    source_balance: Money
+    destination_balance: Money
 
-# Analyst Schemas
+class AnalystReviewCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    analyst_id: PositiveId
+    decision: Literal["CONFIRM_FRAUD", "FALSE_POSITIVE", "ESCALATE"]
+    notes: str = Field(default="", max_length=4000)
+
+class AnalystReviewResponse(AnalystReviewCreate):
+    review_id: int
+    alert_id: int
+    reviewed_at: datetime
+
 class AnalystResponse(BaseModel):
     analyst_id: int
     name: str
-    role: Optional[str] = None
-
-# Fraud Alert & Analyst Review Schemas
-class FraudAlertResponse(BaseModel):
-    alert_id: int
-    result_id: int
-    severity: str
-    status: str
-    created_at: datetime
-    evidence: Optional[Dict[str, Any]] = None
-
-class AnalystReviewCreate(BaseModel):
-    analyst_id: int
-    decision: str = Field(..., pattern="^(CONFIRM_FRAUD|FALSE_POSITIVE|ESCALATE)$")
-
-class AnalystReviewResponse(BaseModel):
-    review_id: int
-    alert_id: int
-    analyst_id: int
-    decision: str
-    reviewed_at: datetime
-
-# Audit Log Schema
-class AuditLogResponse(BaseModel):
-    audit_id: int
-    table_name: str
-    operation: str
-    old_data: Optional[Dict[str, Any]] = None
-    new_data: Optional[Dict[str, Any]] = None
-    prev_hash: Optional[str] = None
-    row_hash: str
-    created_at: datetime
-
+    role: str | None = None
