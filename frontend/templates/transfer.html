@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block subtitle %}Send money and get a receipt with the risk decision{% endblock %}
+{% block content %}
+<div class="transfer-layout"><section class="panel"><div class="panel-header"><div><h2>Transfer details</h2><p>Choose two different accounts</p></div><span class="pill neutral">INR</span></div>
+<form id="transfer-form" class="panel-body">
+<div class="form-grid"><div class="field"><label for="source-account">From account</label><select id="source-account" required disabled><option value="">Loading accounts…</option></select><small id="source-balance">Available balance will appear here.</small></div>
+<div class="field"><label for="destination-account">To account</label><select id="destination-account" required disabled><option value="">Loading accounts…</option></select></div></div>
+<div class="field"><label for="amount">Amount in INR</label><div class="amount-input"><span>₹</span><input id="amount" type="text" inputmode="decimal" placeholder="0.00" pattern="[0-9]+(\.[0-9]{1,2})?" required autocomplete="off"></div><small>Use a positive amount with up to two decimal places</small></div>
+<div class="form-grid"><div class="field"><label for="device">Sender’s device</label><select id="device"><option value="">Unknown device</option></select></div><div class="field"><label for="merchant">Merchant context</label><select id="merchant"><option value="">No merchant</option></select></div></div>
+<details class="advanced"><summary>Database options</summary><div class="field"><label for="isolation">Transaction isolation</label><select id="isolation" {% if database_mode=='sqlite' %}disabled{% endif %}><option>READ COMMITTED</option><option>REPEATABLE READ</option><option>SERIALIZABLE</option></select><small>{{ 'SQLite uses a local write transaction.' if database_mode=='sqlite' else 'Ordered account locks and bounded conflict retries protect each transfer.' }}</small></div></details>
+<button id="transfer-submit" class="button primary wide" type="submit" disabled>Review risk and transfer</button>
+<div id="transfer-availability" class="feedback warning" role="status" hidden></div>
+<div id="transfer-result" class="feedback" aria-live="polite" hidden></div>
+</form></section><aside class="transfer-aside"><section class="panel panel-body"><h2>Transfer outcomes</h2><div class="explain-step"><span class="step-dot green"></span><div><h3>Completed</h3><p>The ledger records both the debit and the credit.</p></div></div><div class="explain-step"><span class="step-dot amber"></span><div><h3>Completed with review</h3><p>The money moves and an analyst receives an alert.</p></div></div><div class="explain-step"><span class="step-dot red"></span><div><h3>Declined</h3><p>Funds stay in place. Contact support if the account is frozen.</p></div></div></section><p class="muted aside-caption">If the connection drops, retry the same details. The request key prevents a duplicate debit.</p></aside></div>
+{% endblock %}

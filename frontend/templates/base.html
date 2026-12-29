@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  {# Bump when shared or network styles and scripts change. #}
+  {% set ui_version = '20261229.1' %}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page_title }} · LedgerGuard</title>
+  <link rel="stylesheet" href="{{ url_for('static',path='css/style.css') }}?v={{ ui_version }}">
+  <script src="{{ url_for('static',path='js/app.js') }}?v={{ ui_version }}" defer></script>
+</head>
+<body data-page="{{ active_page }}" data-role="{{ current_role }}" data-mode="{{ database_mode }}">
+<a class="skip-link" href="#main">Skip to content</a>
+{% macro nav_link(key, path, label, drawing) %}
+  <a href="{{ path }}" {% if active_page == key %}aria-current="page"{% endif %}>
+    <svg class="nav-icon" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" viewBox="0 0 24 24"><path d="{{ drawing }}"/></svg>{{ label }}
+  </a>
+{% endmacro %}
+<aside class="sidebar">
+  <div class="brand-row">
+    <button type="button" id="nav-toggle" aria-controls="navigation" aria-expanded="false" aria-label="Main menu">
+      <svg class="nav-icon" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+    </button>
+    <a href="/" class="brand"><span class="brand-mark" aria-hidden="true">L<span>G</span></span><span>LedgerGuard<small>Financial operations</small></span></a>
+  </div>
+  <nav id="navigation" aria-label="Main navigation">
+    <div class="nav-label">Workspace</div>
+    {{ nav_link('index','/','Overview','M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z') }}
+    {{ nav_link('transfer','/ui/transfer','Transfer money','M3 7h18l-4-4M21 17H3l4 4') }}
+    {{ nav_link('history','/ui/history','Transaction history','M3 4v5h5M3.5 9a9 9 0 1 1 .5 8M12 7v5l3 2') }}
+    {% if current_role in ['analyst','admin'] %}
+      <div class="nav-label">Investigation</div>
+      {{ nav_link('alerts','/ui/alerts','Fraud review','M12 2 3 6v6q1 6 9 10 8-4 9-10V6zM12 7v5m0 4v.1') }}
+      {{ nav_link('network','/ui/network','Transaction network','M9 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M2 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M16 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M10 8l-4 7m8-7 4 7M8 18h8') }}
+    {% endif %}
+    {% if current_role=='admin' %}
+      <div class="nav-label">Administration</div>
+      {{ nav_link('audit','/ui/audit','Audit trail','M6 3h9l4 4v14H5V3zM14 3v5h5M8 12h8m-8 4h5') }}
+      {{ nav_link('benchmarks','/ui/benchmarks','System operations','M2 12h5l3-8 4 16 3-8h5') }}
+    {% endif %}
+  </nav>
+  <div class="sidebar-note">
+    <p>Double-entry ledger with real-time risk checks</p>
+    <small>Academic demonstration · v1.1</small>
+  </div>
+</aside>
+<div class="workspace">
+  <header class="topbar">
+    <div class="breadcrumb">Workspace <span>/</span> {{ page_title }}</div>
+    <div class="role-control">
+      <label for="role-select">Demo role</label>
+      <select id="role-select">{% for role in ['customer','analyst','admin'] %}<option value="{{ role }}" {% if role==current_role %}selected{% endif %}>{{ role|title }}</option>{% endfor %}</select>
+      <span class="avatar" aria-hidden="true">{{ current_role[0]|upper }}</span>
+    </div>
+  </header>
+  <main id="main">
+    <div class="page-heading">
+      <h1>{{ page_title }}</h1>
+      <div class="environment">{{ 'PostgreSQL' if database_mode=='postgres' else 'SQLite' }}<small>{{ 'Full database mode' if database_mode=='postgres' else 'Limited local demo' }}</small></div>
+      <p>{% block subtitle %}{% endblock %}</p>
+    </div>
+    {% if database_mode=='sqlite' %}<div class="notice">Local demo mode. PostgreSQL audit, isolation levels, and materialized views are unavailable.</div>{% endif %}
+    <div id="page-error" class="feedback error" role="alert" hidden></div>
+    {% block content %}{% endblock %}
+    <footer>Demo roles are selectable by anyone and do not provide authentication. <span>Amounts in INR · Times shown in your timezone</span></footer>
+  </main>
+</div>
+<div id="toast" class="toast" role="status" hidden></div>
+<dialog id="detail-dialog" aria-labelledby="dialog-title">
+  <div class="panel-header"><h2 id="dialog-title">Transaction details</h2><button type="button" id="close-dialog" class="button quiet">Close</button></div>
+  <div id="dialog-body"></div>
+</dialog>
+</body>
+</html>

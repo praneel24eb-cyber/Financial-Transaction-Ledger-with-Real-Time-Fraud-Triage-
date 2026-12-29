@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block subtitle %}Inspect database changes and verify the audit chain{% endblock %}
+{% block content %}
+<section class="panel panel-body"><div class="section-toolbar"><div><h2>Chain verification</h2><p class="muted">Checks each stored row and its link to the previous row</p></div><button id="verify-chain" class="button primary" {% if database_mode=='sqlite' %}disabled{% endif %}>Verify chain</button></div><div id="audit-result" class="feedback" role="status" hidden></div></section>
+<section class="panel"><form id="audit-filter" class="filters"><div class="field"><label for="audit-table-name">Database table</label><input id="audit-table-name" value="ALL" placeholder="ALL or account" maxlength="64"></div><button class="button quiet">Load records</button></form><div id="audit-table" class="table-wrap"></div><div class="pagination"><button id="audit-prev" class="button quiet">Previous</button><span id="audit-page">Page 1</span><button id="audit-next" class="button quiet">Next</button></div></section>
+{% endblock %}

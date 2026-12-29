@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block subtitle %}Check services, event delivery and database maintenance{% endblock %}
+{% block content %}
+<section class="panel"><div class="panel-header"><h2>Service health</h2><button id="refresh-health" class="button quiet">Refresh</button></div><div id="service-health" class="panel-body">Loading service status…</div></section>
+<section class="panel"><div class="panel-header"><div><h2>Outbox delivery</h2><p id="outbox-summary">Loading durable delivery queue…</p></div><button id="process-outbox" class="button primary">Process pending events</button></div><div id="outbox-table" class="table-wrap"></div><div id="outbox-result" class="feedback" role="status" hidden></div></section>
+<section class="panel"><div class="panel-header"><div><h2>Balance reconciliation</h2><p>Opening balance plus posted movement compared with current balance.</p></div><button id="reconcile" class="button quiet">Reconcile accounts</button></div><div id="reconciliation-table" class="table-wrap"><p class="empty">Run reconciliation to inspect discrepancies.</p></div></section>
+<section class="panel panel-body"><div class="section-toolbar"><div><h2>Materialized views</h2><p class="muted">PostgreSQL maintenance requires the database owner's privileges.</p></div><button id="refresh-views" class="button quiet" {% if database_mode=='sqlite' %}disabled{% endif %}>Refresh views</button></div><div id="views-result" class="feedback" role="status" hidden></div></section>
+<section class="panel"><div class="panel-header"><div><h2>Isolation comparison</h2><p>Illustrative historical estimates — not a live benchmark.</p></div><span class="pill amber">Estimates</span></div><div id="benchmark-bars" class="panel-body"></div></section>
+{% endblock %}

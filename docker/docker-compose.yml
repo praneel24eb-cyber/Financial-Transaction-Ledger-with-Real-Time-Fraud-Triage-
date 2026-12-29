@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: ledger_db
+      POSTGRES_USER: ledger_owner
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD in .env}
+      LEDGER_APP_PASSWORD: ${LEDGER_APP_PASSWORD:?Set LEDGER_APP_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../backend/app/database/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ../backend/app/database/migrations/001_repair.sql:/docker-entrypoint-initdb.d/02_repair.sql:ro
+      - ../backend/app/database/triggers.sql:/docker-entrypoint-initdb.d/03_triggers.sql:ro
+      - ./04-runtime-role.sh:/docker-entrypoint-initdb.d/04-runtime-role.sh:ro
+      - ../backend/app/database/permissions.sql:/ledger-permissions.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledger_owner -d ledger_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  mongodb:
+    image: mongo:6
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+  backend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      DATABASE_MODE: postgres
+      AUXILIARY_MODE: durable
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ledger_db
+      POSTGRES_USER: ledger_app_role
+      POSTGRES_PASSWORD: ${LEDGER_APP_PASSWORD:?Set LEDGER_APP_PASSWORD in .env}
+      REDIS_HOST: redis
+      MONGO_URI: mongodb://mongodb:27017
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+volumes:
+  postgres_data:
+  redis_data:
+  mongo_data:

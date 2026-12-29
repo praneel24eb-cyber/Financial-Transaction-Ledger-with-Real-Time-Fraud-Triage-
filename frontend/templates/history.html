@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block subtitle %}View transfer outcomes and their ledger entries{% endblock %}
+{% block content %}
+<section class="panel"><form id="history-filter" class="filters">
+<div class="field"><label for="history-account">Account</label><select id="history-account"><option value="">All accounts</option></select></div>
+<div class="field"><label for="history-status">Status</label><select id="history-status"><option value="">All statuses</option><option value="COMMITTED">Completed</option><option value="ROLLED_BACK">Declined</option><option value="PENDING">Processing</option></select></div>
+<div class="field"><label for="history-from">From date</label><input type="date" id="history-from"></div><div class="field"><label for="history-to">To date</label><input type="date" id="history-to"></div><button class="button primary" type="submit">Apply filters</button>
+</form><div id="history-table" class="table-wrap"></div><div class="pagination"><button id="history-prev" class="button quiet" disabled>Previous</button><span id="history-page">Page 1</span><button id="history-next" class="button quiet" disabled>Next</button></div></section>
+{% endblock %}

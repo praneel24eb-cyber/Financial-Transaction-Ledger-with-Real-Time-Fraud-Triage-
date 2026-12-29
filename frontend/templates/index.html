@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block subtitle %}Account balances and recent transfers{% endblock %}
+{% block content %}
+<div class="section-toolbar"><span id="freshness" class="muted" role="status">Loading live account data…</span><a href="/ui/transfer" class="button primary">New transfer</a></div>
+<div class="stats-grid">
+<div class="stat-card"><span>Total balance</span><strong id="total-balance">—</strong><small>All demo accounts</small></div>
+<div class="stat-card"><span>Accounts</span><strong id="account-count">—</strong><small id="active-count">Loading account states</small></div>
+<div class="stat-card"><span>Recent attempts</span><strong id="attempt-count">—</strong><small>Last 20 attempts</small></div>
+</div>
+<section class="panel"><div class="panel-header"><div><h2>Recent activity</h2><p>The latest transfer attempts and their outcomes</p></div><a href="/ui/history" class="text-link">View history</a></div><div id="recent-table" class="table-wrap"></div></section>
+<section class="panel"><div class="panel-header"><div><h2>Demo accounts</h2><p>Balances and account status</p></div></div><div id="accounts-table" class="table-wrap"></div></section>
+{% endblock %}
